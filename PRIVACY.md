@@ -98,6 +98,26 @@ A notification may show the start of a reply on your lock screen; turn off "Show
 When Brain searches the web, the words it searches for go to Tavily (if you added a key) or DuckDuckGo, and the pages it
 reads are fetched from your Mac. Brain refuses to fetch addresses on your Mac or your home network.
 
+### WhatsApp: sending only, through the app on your Mac
+
+When you approve a WhatsApp message, Brain Helper opens the chat in the official WhatsApp app on the Mac with the
+text you approved and presses Return. It goes through WhatsApp like any message you send from that app. Brain doesn't
+read your WhatsApp chats, contacts or anything else in the app. The Accessibility permission this needs is used only
+for that one key press.
+
+### Siri and Shortcuts: a key of its own
+
+The Shortcut sends your dictated question to your Mac (through the same private connection as the app) with a key
+created in Settings → Siri. Apple's dictation turns your voice into text on the iPhone as it does for any app; the
+answer comes from Brain like any other. The key is a separate paired device: a new key, or removing it from the device
+list, stops the old one.
+
+### Coin prices: which coins you watch
+
+The coin list on Home asks CoinGecko's public API for prices, from your Mac, every few minutes while it's in use.
+CoinGecko sees which coins are on the list and your Mac's internet address, nothing else: no account, no key, no
+amounts and no exchange. An empty list sends nothing.
+
 ### Tailscale: the connection between your devices
 
 Your phone reaches the Mac through Tailscale. The traffic is encrypted between your devices; Tailscale's coordination
@@ -110,13 +130,24 @@ Brain reaches the Mac's camera through Brain Helper, which holds the camera perm
 - **A photo:** when you ask ("take a photo from the Mac"), Brain shows an approval card first. Only after you approve
   does it take one photo. The photo is kept with the conversation and shown to the model on the Mac, so it can describe it.
   It is never sent to a cloud model.
-- **Live view:** menu → Mac camera. Frames go only to the phone that is watching, only while that screen is open,
+- **Live view:** the My Mac tab → Live camera view. Frames go only to the phone that is watching, only while that screen is open,
   for up to 5 minutes at a time. Leaving the app or closing the screen stops it. Nothing is recorded or kept.
   The model cannot start a live view.
 - **You can always tell:** macOS lights the green light next to the camera whenever it's in use, Brain shows a notification
   on the Mac when a live view starts ("live view of the Mac's camera from iPhone"), and every photo and live view is
   in the activity log.
-- **Other people:** the camera may see people who live with you or visit. Let them know the Mac's camera can be used this way.
+- **Sound in the live view (from version 0.19):** inside a live view you can turn on **Listen** (the Mac's microphone
+  goes to the phone) and **Talk** (the phone's microphone plays on the Mac's speakers). The sound goes only between the
+  Mac and the phone that is watching, passes through the same temporary folder, and is never recorded, kept or sent to
+  a model. You can listen and talk at once; echo is cancelled on both sides, on the devices themselves. macOS shows the orange microphone indicator
+  while the Mac's microphone is in use, and the notification on the Mac says sound is on. The activity log records that
+  you listened (for how long) and whether you talked, never what was said.
+- **Guard mode (from version 0.20):** while you turn it on, the camera stays on (with its green light) and Brain Helper
+  compares the picture with the one before, twice a second, on the Mac. When something changes, Apple's Vision, also on
+  the Mac, checks for a person. Only those pictures are kept, in `~/.brain/guard`, the newest 50, and the phone gets a
+  notification. Nothing is recorded in between, and nothing goes to the cloud or to a model. The Mac shows a notification
+  when guard mode is turned on, and turning it on or off is in the activity log. You can delete the pictures in the app.
+- **Other people:** the camera and microphone may pick up people who live with you or visit. Let them know the Mac can be used this way.
 
 To turn it off: System Settings → Privacy & Security → Camera → Brain Helper.
 

@@ -80,6 +80,7 @@ if (built && !process.argv.includes('--rebuild')) {
   <key>NSRemindersUsageDescription</key><string>${usage}</string>
   <key>NSContactsUsageDescription</key><string>${usage}</string>
   <key>NSAppleEventsUsageDescription</key><string>${usage}</string>
+  <key>NSMicrophoneUsageDescription</key><string>בריין מעביר את השמע מהמק לטלפון רק בצפייה חיה שהפעלת. סמל המיקרופון הכתום דולק בזמן הזה.</string>
   <key>NSCameraUsageDescription</key><string>בריין מצלם במצלמה של המק רק כשאתה מבקש ומאשר. הנורית הירוקה דולקת בזמן הצילום.</string>
 </dict>
 </plist>

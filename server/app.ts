@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import type { Config } from './config.ts';
 import type { Attachment, Db, Device } from './db.ts';
@@ -8,18 +8,26 @@ import { createUploads, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UploadError, type Upl
 import { createAuth } from './auth.ts';
 import { listModels, loadedModels, OllamaError, warmUp } from './ollama.ts';
 import { type CloudDeps, createAgent, type Emit, type Engine, type Settings, shouldThink, type ThinkingMode } from './agent.ts';
-import { AGENT_NAMES, type AgentJob, type Agents, createAgents } from './agents.ts';
+import { AGENT_NAMES, STATE_NAMES, type AgentJob, type Agents, createAgents } from './agents.ts';
 import { createPush, type Notice, type Push, type StoredSubscription, validSubscription, type VapidKeys } from './push.ts';
 import { CATEGORY_NAMES, cloudSettings, type CloudSettings, DATA_CATEGORIES, modelName, type Provider, PROVIDER_NAMES, PROVIDERS } from './cloud.ts';
 import { createFiles, defaultPolicy, type Files } from './files.ts';
 import { machineMetrics, requestQuit, runningApps } from './mac.ts';
-import { createGoogle, type Google } from './google.ts';
+import { addDays, createGoogle, type Google, heDay, israelInstant } from './google.ts';
+import { createGuard, type Guard, type GuardEvent, type GuardMode, guardSettings } from './guard.ts';
+import { createHookFiles, HOOK_PATH, type HookEvent, macIdleSeconds, parseHook } from './hooks.ts';
+import { homedir } from 'node:os';
+import { timingSafeEqual } from 'node:crypto';
 import { type Apple, createApple } from './apple.ts';
 import { createWeb, type Web } from './web.ts';
 import { randomUUID } from 'node:crypto';
+import { type Coin, CoinError, createCoins, type Coins, DEFAULT_COINS, formatChange, formatUsd, MAX_COINS, type Price } from './coins.ts';
+import { type BriefData, coinAlerts, israelClock, mailAlert, morningBrief, morningDue, quietNow, routineSettings, type RoutineSettings, type RoutineState, waitingAgents } from './routines.ts';
+
+const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 import { createToolRegistry, defaultExec, type Exec, snippet, sensitiveReason, MAX_MEMORIES, type ToolContext, ToolInputError, type ToolRegistry } from './tools.ts';
 
-export const VERSION = '0.17.2';
+export const VERSION = '0.22.3';
 
 const MAX_MEMORY_CHARS = 500;
 
@@ -173,6 +181,14 @@ export function createApp(
     camera?: ToolContext['camera'] | null;
     /** How long a live view lasts before it asks again (seconds). */
     liveSeconds?: number;
+    /** Crypto prices (null: none; tests pass their own). */
+    coins?: Coins | null;
+    /** Runs guard mode on the Mac's camera (tests pass their own; default: Brain Helper). */
+    guardRun?: (dir: string, opts: { mode: GuardMode; maxSeconds: number }) => Promise<unknown>;
+    /** The home folder whose ~/.claude and ~/.codex get Brain's hooks (tests pass a temporary one). */
+    home?: string;
+    /** Seconds since the Mac was last used (tests pass their own). */
+    idleSeconds?: () => Promise<number | null>;
   } = {},
 ) {
   const auth = createAuth(db);
@@ -244,6 +260,7 @@ export function createApp(
                 jobs: { load: () => db.getSetting<AgentJob[]>('agents.jobs', []), save: (jobs) => db.setSetting('agents.jobs', jobs) },
                 log: (event, details) => db.audit(event, details),
                 onFinish: (job, next) => void notifyAgent(job, next),
+                autoResume: () => routines().autoResume.on,
               }))),
     // The Mac's camera, through Brain Helper (it holds the camera permission). Never the real one inside tests.
     camera: options.camera === null ? undefined : (options.camera ?? undefined),
@@ -302,12 +319,14 @@ export function createApp(
       available: () => apple.has('camera').catch(() => false),
       async photo(conversationId) {
         const tmp = join(config.dataDir, 'uploads', `camera-${randomUUID()}.jpg`);
+        await guard?.pause();
         try {
           await apple.cameraPhoto(tmp);
           const saved = await uploads.save('mac', 'מצלמת המק.jpg', await readFile(tmp), 'camera', conversationId);
           db.audit('camera.photo', { conversationId, uploadId: saved.id });
           return uploads.attachment(saved);
         } finally {
+          guard?.resume();
           await rm(tmp, { force: true });
         }
       },
@@ -462,9 +481,332 @@ export function createApp(
     const at = (t: number) => new Date(t).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' });
     const body =
       job.status === 'done' ? `סיים: ${job.result || 'בלי סיכום.'}` :
-      job.status === 'limited' ? (next ? `נגמר ה־usage. אשלח לו להמשיך ב־${at(next)}.` : 'נגמר ה־usage, וכבר ניסיתי להמשיך 5 פעמים. כדאי לבדוק בשיחה.') :
+      job.status === 'limited'
+        ? next
+          ? `נגמר ה־usage. אשלח לו להמשיך ב־${at(next)}.`
+          : routines().autoResume.on
+            ? 'נגמר ה־usage, וכבר ניסיתי להמשיך 5 פעמים. כדאי לבדוק בשיחה.'
+            : 'נגמר ה־usage. ההמשך האוטומטי כבוי ברוטינות.'
+        :
       `נעצר: ${job.result || 'שגיאה.'}`;
     await notify({ title, body, tag: `agent-${job.sessionId}` });
+  }
+
+  // ---- Home, Tasks and Routines (coins.ts, routines.ts) ----
+  const coins: Coins | undefined =
+    options.coins === null ? undefined : (options.coins ?? (process.env.NODE_TEST_CONTEXT ? undefined : createCoins()));
+  const coinList = () => db.getSetting<Coin[]>('coins.list', DEFAULT_COINS);
+  const routines = (): RoutineSettings => routineSettings(db.getSetting('routines', {}));
+  const routineState = () => db.getSetting<RoutineState>('routines.state', {});
+  const saveRoutineState = (patch: Partial<RoutineState>) => db.setSetting('routines.state', { ...routineState(), ...patch });
+  const markRun = (k: keyof NonNullable<RoutineState['last']>) => saveRoutineState({ last: { ...(routineState().last ?? {}), [k]: Date.now() } });
+
+  // ---- Claude Code and Codex hooks (hooks.ts): what they finished, or that they need you, as it happens ----
+  const hookSecret = () => {
+    let s = db.getSetting<string>('agents.hookSecret', '');
+    if (!s) {
+      s = `${randomUUID()}${randomUUID()}`.replace(/-/g, '');
+      db.setSetting('agents.hookSecret', s);
+    }
+    return s;
+  };
+  const hookFiles = createHookFiles({ home: options.home ?? homedir(), port: config.port, secret: hookSecret });
+  const idleSeconds = options.idleSeconds ?? (() => (platform === 'darwin' ? macIdleSeconds(exec) : Promise.resolve(null)));
+
+  async function agentHook(e: HookEvent) {
+    const s = routines();
+    db.setSetting('agents.lastHook', { at: Date.now(), agent: e.agent, kind: e.kind, project: e.project, sessionId: e.sessionId });
+    db.audit('agent.hook', { agent: e.agent, kind: e.kind, project: e.project });
+    if (!s.agentWaiting.on) return 'off';
+    // A message Brain itself sent: Brain reports its end on its own (notifyAgent).
+    if (toolContext.agents?.jobsFor(e.sessionId).some((j) => j.status === 'running')) return 'brain';
+    // At the Mac you see it yourself.
+    if (s.agentWaiting.onlyAway) {
+      const idle = await idleSeconds();
+      if (idle !== null && idle < 120) return 'at-mac';
+    }
+    markRun('agents');
+    const name = e.agent === 'claude' ? 'Claude Code' : 'Codex';
+    await notify(
+      {
+        title: `${name} · ${e.project}`,
+        body: e.kind === 'done' ? `סיים: ${e.text || 'בלי סיכום.'}` : `צריך אותך: ${e.text}`,
+        url: '/#tasks',
+        tag: `agent-${e.sessionId}`,
+      },
+      { urgent: e.kind === 'needs-you' },
+    );
+    return 'sent';
+  }
+
+  /**
+   * Answers that are slow to get (Brain Helper starts a process per question, Gmail is a round trip) are kept
+   * for a short while, and asking again while one is on its way waits for that one instead of starting another.
+   */
+  const memo = new Map<string, { at: number; value?: unknown; pending?: Promise<unknown> }>();
+  function cached<T>(key: string, ms: number, fn: () => Promise<T>): Promise<T> {
+    const m = memo.get(key);
+    if (m?.pending) return m.pending as Promise<T>;
+    if (m && 'value' in m && Date.now() - m.at < ms) return Promise.resolve(m.value as T);
+    const pending = fn().then(
+      (value) => {
+        memo.set(key, { at: Date.now(), value });
+        return value;
+      },
+      (err) => {
+        memo.delete(key);
+        throw err;
+      },
+    );
+    memo.set(key, { ...(m ?? { at: 0 }), pending });
+    return pending;
+  }
+
+  /** A part of a screen that may fail on its own (no permission, no internet) without failing the screen. */
+  async function part<T>(fn: () => Promise<T>, ms = 15_000): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+    try {
+      const value = await Promise.race([fn(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), ms).unref())]);
+      return { ok: true, value };
+    } catch (err) {
+      const e = err as { userMessage?: string; message?: string };
+      const error = e.userMessage ?? (e.message === 'timeout' ? 'לא ענה בזמן' : err instanceof CoinError ? e.message : 'לא זמין כרגע');
+      return { ok: false, error: error ?? 'לא זמין כרגע' };
+    }
+  }
+
+  /** Today's calendar: Apple's calendar when it's allowed, otherwise Google's. */
+  async function todayEvents(): Promise<{ title: string; time: string; allDay: boolean; location: string }[]> {
+    const { ymd } = israelClock();
+    const apple = toolContext.apple;
+    const hm = (iso: string, allDay: boolean) => (allDay || iso.length <= 10 ? '' : iso.slice(11, 16));
+    if (apple && (await apple.has('calendar'))) {
+      const list = await apple.events(ymd, addDays(ymd, 1));
+      return list
+        .filter((e) => e.allDay || e.end.slice(0, 16) > `${ymd}T${israelClock().hm}` || e.start.slice(0, 10) === ymd)
+        .map((e) => ({ title: e.title, time: hm(e.start, e.allDay), allDay: e.allDay, location: e.location }))
+        .sort((a, b) => (a.time || '00:00').localeCompare(b.time || '00:00'));
+    }
+    const g = toolContext.google;
+    if (!g) return [];
+    const { events } = await g.listEvents(ymd, ymd);
+    return events
+      .map((e) => ({ title: e.title, time: hm(e.start, e.allDay), allDay: e.allDay, location: e.location }))
+      .sort((a, b) => (a.time || '00:00').localeCompare(b.time || '00:00'));
+  }
+
+  /** Open reminders due today or earlier. */
+  async function todayReminders(): Promise<{ id: string; title: string; due: string; late: boolean }[]> {
+    const apple = toolContext.apple;
+    if (!apple || !(await apple.has('reminders'))) return [];
+    const { ymd } = israelClock();
+    return (await apple.reminders())
+      .filter((r) => r.due && r.due.slice(0, 10) <= ymd)
+      .sort((a, b) => a.due.localeCompare(b.due))
+      .map((r) => ({ id: r.id, title: r.title, due: r.due.length > 10 ? r.due.slice(11, 16) : '', late: r.due.slice(0, 10) < ymd }));
+  }
+
+  async function mailCounts() {
+    const g = toolContext.google;
+    if (!g || !(await g.status()).accounts.length) return [];
+    return g.unreadCounts();
+  }
+
+  const priceView = (p: Price) => ({ symbol: p.symbol, usd: p.usd, price: formatUsd(p.usd), change: Math.round(p.change24h * 10) / 10, changeText: formatChange(p.change24h) });
+
+  async function homeView() {
+    const now = new Date();
+    const { ymd, hm } = israelClock(now);
+    const h = Number(hm.slice(0, 2));
+    const greeting = h >= 5 && h < 12 ? 'בוקר טוב' : h >= 12 && h < 17 ? 'צהריים טובים' : h >= 17 && h < 21 ? 'ערב טוב' : 'לילה טוב';
+    const pending = db.allPendingActions(5);
+    const [events, reminders, mail, prices] = await Promise.all([
+      part(() => cached('events', 60_000, todayEvents)),
+      part(() => cached('reminders', 60_000, todayReminders)),
+      part(() => cached('mail', 120_000, mailCounts)),
+      part(async () => (coins ? (await coins.prices(coinList())).map(priceView) : [])),
+    ]);
+    const first = pending[0];
+    return {
+      greeting,
+      date: heDay(ymd).replace(/, (\d+)\.(\d+)$/, (_, d, m) => `, ${d} ב${MONTHS[Number(m) - 1]}`),
+      pending: {
+        count: pending.length,
+        first: first ? { conversationId: first.conversation_id, label: tools.get(first.tool)?.label ?? first.tool, title: db.getConversation(first.conversation_id)?.title ?? '' } : null,
+      },
+      events,
+      reminders,
+      mail,
+      coins: prices,
+      coinsEnabled: Boolean(coins),
+    };
+  }
+
+  async function tasksView() {
+    const pending = db.allPendingActions(20).map((a) => ({
+      ...agent.present(a),
+      conversationId: a.conversation_id,
+      conversationTitle: db.getConversation(a.conversation_id)?.title ?? '',
+      createdAt: a.created_at,
+    }));
+    const background = [...runs.entries()].map(([conversationId, r]) => ({
+      conversationId,
+      title: db.getConversation(conversationId)?.title ?? 'שיחה',
+      progress: r.label,
+    }));
+    const ag = toolContext.agents;
+    const sessions = ag
+      ? ag
+          .sessions(8)
+          .filter((x) => x.state === 'working' || Date.now() - x.updatedAt < 24 * 3600_000)
+          .map((x) => {
+            const jobs = ag.jobsFor(x.id);
+            const scheduled = jobs.find((j) => j.status === 'scheduled');
+            const running = jobs.some((j) => j.status === 'running');
+            const last = [...x.turns].reverse().find((t) => t.role === 'agent');
+            return {
+              id: x.id,
+              agent: x.agent,
+              agentName: AGENT_NAMES[x.agent],
+              project: x.project,
+              title: x.title,
+              state: running ? 'working' : x.state,
+              updatedAt: x.updatedAt,
+              resumeAt: scheduled?.runAt ?? null,
+              last: last ? last.text.slice(0, 220) : '',
+            };
+          })
+      : [];
+    const { ymd } = israelClock();
+    const since = israelInstant(ymd).getTime();
+    const done = db.actionsDoneSince(since, 10).map((a) => ({
+      id: a.id,
+      label: tools.get(a.tool)?.label ?? a.tool,
+      conversationId: a.conversation_id,
+      ok: a.status === 'done',
+      at: a.decided_at,
+    }));
+    return { pending, background, agents: sessions, agentsAvailable: Boolean(ag), done };
+  }
+
+  /**
+   * Important mail: every 5 minutes, outside the quiet hours. Only messages not seen before are fetched, and the
+   * very first look only learns what's already there (no flood of old mail).
+   */
+  let mailCheckedAt = 0;
+  async function importantMailTick(s: RoutineSettings) {
+    const g = toolContext.google;
+    if (!g || !s.importantMail.on || Date.now() - mailCheckedAt < 5 * 60_000) return;
+    if (quietNow(s.importantMail.quietFrom, s.importantMail.quietTo)) return;
+    mailCheckedAt = Date.now();
+    if (!(await g.status()).accounts.length) return;
+    markRun('mailChecked');
+    const state = routineState();
+    const seen = new Set(state.mail ?? []);
+    const { mails } = await g.searchMail('is:unread is:important category:primary newer_than:2d', 15, undefined, (id) => seen.has(id));
+    const fresh = mails.filter((m) => !seen.has(m.id));
+    saveRoutineState({ mail: [...fresh.map((m) => m.id), ...(state.mail ?? [])].slice(0, 300), mailPrimed: true });
+    if (!fresh.length || !state.mailPrimed) return;
+    db.audit('routine.mail', { count: fresh.length });
+    markRun('mail');
+    await notify({ ...mailAlert(fresh), url: '/#home', tag: 'mail' });
+  }
+
+  /** Every minute: the morning summary, coin alerts, agents that wait for you, and important mail. */
+  async function routineTick() {
+    const s = routines();
+    await importantMailTick(s).catch(() => {});
+    const state = routineState();
+    if (morningDue(s, state)) {
+      saveRoutineState({ morning: israelClock().ymd });
+      memo.clear();
+      const [events, reminders, mail, prices] = await Promise.all([
+        part(() => cached('events', 60_000, todayEvents)),
+        part(() => cached('reminders', 60_000, todayReminders)),
+        part(() => cached('mail', 120_000, mailCounts)),
+        part(async () => (coins ? coins.prices(coinList()) : [])),
+      ]);
+      const data: BriefData = {
+        events: events.ok ? events.value : [],
+        reminders: reminders.ok ? reminders.value.map((r) => r.title) : [],
+        mail: mail.ok ? mail.value : [],
+        coins: prices.ok ? prices.value : [],
+      };
+      const brief = morningBrief(data);
+      db.audit('routine.morning', { events: data.events.length, reminders: data.reminders.length });
+      markRun('morning');
+      await notify({ ...brief, url: '/#home', tag: 'morning' });
+    }
+    if (coins && s.coinAlert.on) {
+      const prices = await part(() => coins.prices(coinList()));
+      if (prices.ok) {
+        const alerts = coinAlerts(prices.value, s, state);
+        if (alerts.length) {
+          saveRoutineState({ coins: { ...(state.coins ?? {}), ...Object.fromEntries(alerts.map((a) => [a.price.symbol, a.key])) } });
+          markRun('coins');
+          for (const { price } of alerts) {
+            await notify({ title: `${price.symbol} ${formatChange(price.change24h)} ב־24 שעות`, body: `המחיר עכשיו ${formatUsd(price.usd)}`, url: '/#home', tag: `coin-${price.symbol}` });
+          }
+        }
+      }
+    }
+    const ag = toolContext.agents;
+    // With the hooks connected, updates come from Claude Code and Codex themselves (see agentHook); this guess from
+    // their files is only for a Mac without them.
+    const hooked = Date.now() - (db.getSetting<{ at: number } | null>('agents.lastHook', null)?.at ?? 0) < 14 * 86_400_000;
+    if (ag && s.agentWaiting.on && !hooked) {
+      const sentByBrain = (id: string) => ag.jobsFor(id).some((j) => j.status === 'running' || j.status === 'scheduled' || (j.endedAt ?? 0) > Date.now() - 6 * 3600_000);
+      const waiting = waitingAgents(ag.sessions(8), s, state, sentByBrain);
+      if (waiting.length) {
+        saveRoutineState({ agents: { ...(state.agents ?? {}), ...Object.fromEntries(waiting.map((w) => [w.id, w.updatedAt])) } });
+        markRun('agents');
+        for (const w of waiting) {
+          await notify({ title: `${AGENT_NAMES[w.agent]} · ${w.project}`, body: STATE_NAMES[w.state], url: '/#tasks', tag: `agent-${w.id}` });
+        }
+      }
+    }
+  }
+
+  // ---- guard mode (guard.ts): the Mac's camera watches while you're away ----
+  const guardRun =
+    options.guardRun ??
+    (toolContext.apple && !process.env.NODE_TEST_CONTEXT ? (dir: string, o: { mode: GuardMode; maxSeconds: number }) => toolContext.apple!.cameraGuard(dir, o) : null);
+  const guardEvents = () => db.getSetting<GuardEvent[]>('guard.events', []);
+  const guard: Guard | null = guardRun
+    ? createGuard({
+        dir: join(config.dataDir, 'guard'),
+        run: guardRun,
+        settings: () => guardSettings(db.getSetting('guard', {})),
+        log: (event, details) => db.audit(event, details),
+        onEvent: (e) => {
+          db.setSetting('guard.events', [e, ...guardEvents()].slice(0, 50));
+          db.audit('guard.event', { id: e.id, people: e.people });
+          const time = new Date(e.at).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' });
+          void notify(
+            {
+              title: e.people ? 'מצב שמירה: מישהו בבית' : 'מצב שמירה: זוהתה תנועה',
+              body: e.people > 1 ? `${e.people} אנשים מול המצלמה של המק · ${time}` : `מול המצלמה של המק · ${time}`,
+              url: '/#mac',
+              tag: 'guard',
+            },
+            { urgent: true },
+          );
+        },
+      })
+    : null;
+  if (guard && !process.env.NODE_TEST_CONTEXT) void guard.cleanup().then(() => guard.apply());
+
+  function guardView() {
+    return {
+      available: Boolean(guard),
+      settings: guardSettings(db.getSetting('guard', {})),
+      ...(guard?.status() ?? { running: false, paused: false, error: '', since: 0 }),
+      events: guardEvents().filter((e) => guard?.picture(e.id)),
+    };
+  }
+
+  if (!process.env.NODE_TEST_CONTEXT) {
+    setTimeout(() => void routineTick().catch(() => {}), 20_000).unref();
+    setInterval(() => void routineTick().catch(() => {}), 60_000).unref();
   }
 
   async function ollama(maxWaitMs: number) {
@@ -518,6 +860,78 @@ export function createApp(
     return true;
   }
 
+  /**
+   * One question, one answer, no streaming: for Siri, the Action button and other Shortcuts (POST /api/ask).
+   * A question within 10 minutes of the last one continues the same conversation, so "and tomorrow?" works.
+   * An answer that takes longer than the Shortcut waits goes on at the Mac and arrives as a notification.
+   */
+  async function ask(req: IncomingMessage, res: ServerResponse, device: Device, url: URL) {
+    const body = await readJson(req);
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text) throw new HttpError(400, 'השאלה ריקה');
+    if (text.length > MAX_MESSAGE_CHARS) throw new HttpError(413, 'השאלה ארוכה מדי');
+    const key = `ask.last.${device.id}`;
+    const last = db.getSetting<{ id: string; at: number } | null>(key, null);
+    let conversation = last && body.fresh !== true && Date.now() - last.at < 10 * 60_000 ? db.getConversation(last.id) : undefined;
+    conversation ??= db.createConversation(titleFrom(text));
+    const id = conversation.id;
+    await stopRun(id);
+    agent.expirePending(id);
+    db.addMessage(id, 'user', text);
+    db.setSetting(key, { id, at: Date.now() });
+    db.audit('ask', { deviceId: device.id, conversationId: id });
+
+    let approval: { label: string; summary: string } | null = null;
+    let choice = false;
+    let failed = '';
+    const controller = new AbortController();
+    let finish!: () => void;
+    const run = { controller, done: new Promise<void>((r) => (finish = r)), label: 'עונה ל־Siri…' };
+    runs.set(id, run);
+    const emit: Emit = (event, data) => {
+      if (event === 'progress') run.label = (data as { label: string }).label;
+      if (event === 'approval') approval = data as { label: string; summary: string };
+      if (event === 'choice') choice = true;
+    };
+    activeChats++;
+    const working = agent
+      .run(id, emit, { think: false, deviceId: device.id, signal: controller.signal, autoThinking: false })
+      .catch((err) => {
+        failed = err instanceof OllamaError ? err.userMessage : 'שגיאה לא צפויה בשירות.';
+        db.audit('chat.error', { deviceId: device.id, conversationId: id, error: String(err) });
+      })
+      .finally(() => {
+        activeChats--;
+        if (runs.get(id)?.controller === controller) runs.delete(id);
+        finish();
+      });
+    const waitMs = Math.min(55_000, Math.max(5_000, Number(url.searchParams.get('wait')) * 1000 || 45_000));
+    const inTime = await Promise.race([working.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), waitMs))]);
+
+    let answer: string;
+    if (!inTime) {
+      answer = 'זה לוקח קצת יותר זמן. אני ממשיך במק ואשלח לך התראה כשהתשובה מוכנה.';
+      void working.then(() => notifyAnswer(id));
+    } else if (failed) answer = failed;
+    else if (approval) {
+      const a = approval as { label: string; summary: string };
+      answer = `מחכה לאישור שלך באפליקציה: ${a.label}. ${a.summary}`;
+      void notifyAnswer(id);
+    } else if (choice) answer = 'זו משימה מורכבת. פתח את בריין כדי לבחור אם לענות במק או בענן.';
+    else {
+      const reply = db.listMessages(id).reverse().find((m) => m.role === 'assistant' && m.content.trim());
+      answer = reply?.content.trim() || 'לא היה לי מה לענות.';
+    }
+    // For speaking aloud: no Markdown marks.
+    const spoken = answer.replace(/\*\*|__|`{1,3}|^#+\s*/gm, '').replace(/^\s*[-*]\s+/gm, '');
+    if (url.searchParams.get('format') === 'text') {
+      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(spoken);
+      return;
+    }
+    send(res, 200, { answer: spoken, conversationId: id, done: inTime, waitingForApproval: Boolean(approval) });
+  }
+
   async function streamAgent(res: ServerResponse, emit: Emit, conversationId: string, device: Device, think: boolean, engine?: Engine) {
     const controller = new AbortController();
     let finish!: () => void;
@@ -555,20 +969,56 @@ export function createApp(
   // Only one at a time; the newest viewer takes over. The helper writes the newest frame to a folder in
   // ~/.brain and stops on its own if Brain stops touching it. Frames go to the phone as [4-byte length][JPEG].
   const liveSeconds = options.liveSeconds ?? 300;
-  let live: { stop: () => void } | null = null;
-  async function cameraLive(res: ServerResponse, device: Device) {
+  interface LiveSession {
+    dir: string;
+    deviceId: string;
+    talk: boolean;
+    talked: boolean;
+    seq: number;
+    stop: () => void;
+    /** For the app's technical details: what went through Brain, and when. */
+    stats: { started: number; firstFrameMs: number; audioSent: number; talkChunks: number; talkBytes: number; firstTalkMs: number };
+  }
+  let live: LiveSession | null = null;
+  /**
+   * Live view of the Mac's camera. Version 1 (older apps): [length][JPEG]… Version 2: [kind][length][bytes]…,
+   * kind 1 = a JPEG frame, kind 2 = sound from the Mac's microphone (16 kHz mono 16-bit), when the phone asked to listen.
+   * Talking goes the other way, through POST /api/camera/talk, while the view is open.
+   */
+  async function cameraLive(res: ServerResponse, device: Device, params: URLSearchParams) {
     const apple = toolContext.apple;
     if (!toolContext.camera || !apple || !(await toolContext.camera.available().catch(() => false))) {
       throw new HttpError(409, 'המצלמה של המק לא מחוברת לבריין. במק: npm run apple:setup');
     }
+    const v2 = params.get('v') === '2';
+    // Guard mode lets go of the camera while you watch, and takes it back after.
+    await guard?.pause();
+    try {
+      await liveView(res, device, params, v2);
+    } finally {
+      guard?.resume();
+    }
+  }
+
+  async function liveView(res: ServerResponse, device: Device, params: URLSearchParams, v2: boolean) {
+    const apple = toolContext.apple!;
+    const listen = v2 && params.get('listen') === '1';
+    const talk = v2 && params.get('talk') === '1';
     live?.stop();
     const dir = join(config.dataDir, 'camera-live', randomUUID());
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await mkdir(join(dir, 'talk'), { recursive: true, mode: 0o700 });
     const alive = join(dir, 'alive');
     const frame = join(dir, 'frame.jpg');
+    const audioFile = join(dir, 'audio.pcm');
     await writeFile(alive, '', { mode: 0o600 });
     let stopped = false;
-    const session = {
+    const session: LiveSession = {
+      dir,
+      deviceId: device.id,
+      talk,
+      talked: false,
+      seq: 0,
+      stats: { started: Date.now(), firstFrameMs: -1, audioSent: 0, talkChunks: 0, talkBytes: 0, firstTalkMs: -1 },
       stop: () => {
         if (stopped) return;
         stopped = true;
@@ -581,19 +1031,36 @@ export function createApp(
     let helperError: Error | null = null;
     let helperDone = false;
     const helper = apple
-      .cameraLive(dir, liveSeconds)
+      .cameraLive(dir, liveSeconds, 5, { listen, talk })
       .catch((err: Error) => { helperError = err; })
       .finally(() => { helperDone = true; });
     const touch = setInterval(() => void utimes(alive, new Date(), new Date()).catch(() => {}), 2000);
     const name = device.name || 'מכשיר מצומד';
-    db.audit('camera.live.started', { deviceId: device.id });
-    // Whoever is at the Mac sees that someone is watching (as well as the camera's green light).
+    db.audit('camera.live.started', { deviceId: device.id, listen, talk });
+    // Whoever is at the Mac sees that someone is watching (as well as the camera's green light, and the
+    // orange microphone light while listening).
     if (platform === 'darwin') {
+      const what = listen ? 'צפייה חיה ושמע מהמק' : 'צפייה חיה במצלמה של המק';
       void exec('osascript', ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "Brain"', '-e', 'end run',
-        `צפייה חיה במצלמה של המק מ־${name}`]).catch(() => {});
+        `${what} מ־${name}`]).catch(() => {});
     }
     let frames = 0;
     let last = 0;
+    let audioAt = -1;
+    let audioBytes = 0;
+    const packet = (kind: number, body: Buffer) => {
+      if (v2) {
+        const head = Buffer.alloc(5);
+        head.writeUInt8(kind, 0);
+        head.writeUInt32BE(body.length, 1);
+        res.write(head);
+      } else {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(body.length);
+        res.write(len);
+      }
+      res.write(body);
+    };
     try {
       while (!stopped && !res.destroyed) {
         const st = await stat(frame).catch(() => null);
@@ -603,18 +1070,42 @@ export function createApp(
           // A slow connection skips frames instead of piling them up.
           if (jpeg?.length && res.writableLength < 512 * 1024) {
             if (!frames) {
-              res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-live-seconds': String(liveSeconds) });
+              res.writeHead(200, {
+                ...SECURITY_HEADERS,
+                'content-type': 'application/octet-stream',
+                'cache-control': 'no-store',
+                'x-live-seconds': String(liveSeconds),
+                'x-live-audio': (await readFile(join(dir, 'audio-state'), 'utf8').catch(() => '')) || (listen || talk ? 'on' : 'off'),
+              });
             }
-            const len = Buffer.alloc(4);
-            len.writeUInt32BE(jpeg.length);
-            res.write(len);
-            res.write(jpeg);
+            packet(1, jpeg);
+            if (!frames) session.stats.firstFrameMs = Date.now() - started;
             frames++;
+          }
+        }
+        // Sound: only what was recorded since the picture started, and never a backlog on a slow connection.
+        if (listen && frames) {
+          const size = (await stat(audioFile).catch(() => null))?.size ?? 0;
+          if (audioAt < 0 || size - audioAt > 16000 * 2) audioAt = size - (size % 2);
+          const take = Math.min(size - audioAt, 64 * 1024) & ~1;
+          if (take > 0) {
+            const fh = await open(audioFile, 'r').catch(() => null);
+            if (fh) {
+              const chunk = Buffer.alloc(take);
+              const { bytesRead } = await fh.read(chunk, 0, take, audioAt).catch(() => ({ bytesRead: 0 }));
+              await fh.close().catch(() => {});
+              audioAt += bytesRead;
+              audioBytes += bytesRead;
+              if (bytesRead && res.writableLength < 512 * 1024) {
+                packet(2, chunk.subarray(0, bytesRead));
+                session.stats.audioSent += bytesRead;
+              }
+            }
           }
         }
         if (helperDone) break;
         if (!frames && Date.now() - started > 15_000) break;
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, listen ? 60 : 100));
       }
     } finally {
       clearInterval(touch);
@@ -622,10 +1113,37 @@ export function createApp(
       if (live === session) live = null;
       await helper;
       await rm(dir, { recursive: true, force: true });
-      db.audit('camera.live.stopped', { deviceId: device.id, seconds: Math.round((Date.now() - started) / 1000), frames });
+      db.audit('camera.live.stopped', {
+        deviceId: device.id,
+        seconds: Math.round((Date.now() - started) / 1000),
+        frames,
+        ...(listen ? { listenedSeconds: Math.round(audioBytes / 32000) } : {}),
+        ...(talk ? { talked: session.talked } : {}),
+      });
     }
     if (!frames) throw new HttpError(503, (helperError as Error | null)?.message ?? 'המצלמה של המק לא שלחה תמונה.');
     if (!res.destroyed) res.end();
+  }
+
+  /** A piece of what the phone says (16 kHz mono 16-bit), played on the Mac's speakers by the open live view. */
+  async function cameraTalk(req: IncomingMessage, device: Device) {
+    const session = live;
+    if (!session || session.deviceId !== device.id || !session.talk) {
+      req.resume();
+      throw new HttpError(409, 'אין צפייה חיה פתוחה עם דיבור.');
+    }
+    const body = await readBody(req, 128 * 1024, 'קטע הדיבור ארוך מדי');
+    if (!body.length || body.length % 2) throw new HttpError(400, 'שמע לא תקין');
+    const file = join(session.dir, 'talk', `${String(++session.seq).padStart(8, '0')}.pcm`);
+    await writeFile(`${file}.part`, body, { mode: 0o600 });
+    await rename(`${file}.part`, file);
+    session.stats.talkChunks++;
+    session.stats.talkBytes += body.length;
+    if (session.stats.firstTalkMs < 0) session.stats.firstTalkMs = Date.now() - session.stats.started;
+    if (!session.talked) {
+      session.talked = true;
+      db.audit('camera.talk', { deviceId: device.id });
+    }
   }
 
   async function chat(req: IncomingMessage, res: ServerResponse, device: Device) {
@@ -671,6 +1189,8 @@ export function createApp(
     const body = await readJson(req);
     const decision = body.decision;
     if (decision !== 'approve' && decision !== 'reject') throw new HttpError(400, 'החלטה לא תקינה');
+    // An approved event, reminder or mail changes what Home shows.
+    memo.clear();
     const edited = body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : undefined;
 
     let outcome;
@@ -734,6 +1254,18 @@ export function createApp(
       const result = auth.pair(String(body.code ?? ''), String(body.deviceName ?? ''));
       if (!result) throw new HttpError(401, 'קוד צימוד שגוי או שפג תוקפו. צור קוד חדש במק.');
       return send(res, 200, { token: result.token, device: result.device });
+    }
+
+    // Claude Code and Codex on this Mac report here (hooks.ts). The secret is in their settings files only.
+    if (path === HOOK_PATH && method === 'POST') {
+      const given = Buffer.from(String(req.headers['x-brain-hook'] ?? ''));
+      const want = Buffer.from(hookSecret());
+      if (given.length !== want.length || !timingSafeEqual(given, want)) {
+        req.resume();
+        throw new HttpError(401, 'not allowed');
+      }
+      const e = parseHook(url.searchParams.get('agent') ?? '', await readJson(req).catch(() => null));
+      return send(res, 200, { result: e ? await agentHook(e) : 'ignored' });
     }
 
     // Download links are the credential themselves: random, short-lived, made only for a paired device.
@@ -869,6 +1401,27 @@ export function createApp(
     }
 
     if (path === '/api/chat' && method === 'POST') return chat(req, res, device);
+    if (path === '/api/ask' && method === 'POST') return ask(req, res, device, url);
+
+    // A key for Siri / Shortcuts: a paired "device" of its own, so it can be revoked alone. A new key replaces the old.
+    if (path === '/api/shortcut' && method === 'POST') {
+      const old = db.getSetting<string | null>('shortcut.device', null);
+      if (old) {
+        db.revokeDevice(old);
+        push.unsubscribe(old);
+      }
+      const { code } = auth.newPairingCode();
+      const paired = auth.pair(code, 'Siri וקיצורי דרך');
+      if (!paired) throw new HttpError(500, 'יצירת המפתח נכשלה');
+      db.setSetting('shortcut.device', paired.device.id);
+      db.audit('shortcut.key', { by: device.id, deviceId: paired.device.id, replaced: Boolean(old) });
+      return send(res, 200, { token: paired.token });
+    }
+    if (path === '/api/shortcut' && method === 'GET') {
+      const id = db.getSetting<string | null>('shortcut.device', null);
+      const d = id ? db.listDevices().find((x) => x.id === id && !x.revoked) : undefined;
+      return send(res, 200, { active: Boolean(d), lastUsed: d?.last_seen ?? null });
+    }
 
     // ----- photos and files from the phone (uploads.ts) -----
     if (path === '/api/uploads' && method === 'POST') {
@@ -908,9 +1461,22 @@ export function createApp(
     // ----- the Mac's camera: live view, only while the phone watches, never longer than liveSeconds -----
     if (path === '/api/camera' && method === 'GET') {
       const ok = !!toolContext.camera && (await toolContext.camera.available().catch(() => false));
-      return send(res, 200, { available: ok, seconds: liveSeconds });
+      // Sound needs the helper from version 0.19 (npm run apple:setup) and the microphone permission.
+      const mic = ok && toolContext.apple ? ((await toolContext.apple.status().catch(() => null))?.microphone ?? 'old-helper') : 'none';
+      return send(res, 200, { available: ok, seconds: liveSeconds, microphone: mic === 'full', speaker: ok && mic !== 'old-helper' && mic !== 'none', micState: mic });
     }
-    if (path === '/api/camera/live' && method === 'GET') return cameraLive(res, device);
+    if (path === '/api/camera/live' && method === 'GET') return cameraLive(res, device, url.searchParams);
+    // Technical details of the open live view: the helper's measurements and Brain's own.
+    if (path === '/api/camera/diag' && method === 'GET') {
+      const session = live;
+      if (!session || session.deviceId !== device.id) return send(res, 200, { live: false });
+      const helper = JSON.parse(await readFile(join(session.dir, 'audio-stats.json'), 'utf8').catch(() => 'null'));
+      return send(res, 200, { live: true, seconds: Math.round((Date.now() - session.stats.started) / 1000), server: session.stats, helper });
+    }
+    if (path === '/api/camera/talk' && method === 'POST') {
+      await cameraTalk(req, device);
+      return send(res, 200, { ok: true });
+    }
 
     // ----- memory -----
     if (path === '/api/memories') {
@@ -981,7 +1547,7 @@ export function createApp(
       const a = toolContext.apple;
       if (!a) return send(res, 200, { installed: false });
       const st = await a.status(true);
-      return send(res, 200, { installed: st.installed, calendar: st.calendar, reminders: st.reminders, contacts: st.contacts, camera: st.camera ?? 'none' });
+      return send(res, 200, { installed: st.installed, calendar: st.calendar, reminders: st.reminders, contacts: st.contacts, camera: st.camera ?? 'none', microphone: st.microphone ?? 'none', accessibility: st.accessibility ?? 'none', whatsapp: st.whatsapp ?? 'none' });
     }
 
     if (path === '/api/files/access' && method === 'GET') {
@@ -1006,6 +1572,145 @@ export function createApp(
 
     const action = path.match(new RegExp(`^/api/actions/(${UUID})$`));
     if (action && method === 'POST') return decideAction(req, res, device, action[1], url.searchParams.get('progress') === '1');
+
+    if (path === '/api/guard') {
+      if (method === 'GET') return send(res, 200, guardView());
+      if (method === 'PATCH') {
+        if (!guard) throw new HttpError(503, 'מצב שמירה צריך את המצלמה של המק דרך Brain Helper (npm run apple:setup).');
+        const body = await readJson(req);
+        const before = guardSettings(db.getSetting('guard', {}));
+        const next = guardSettings({
+          on: typeof body.on === 'boolean' ? body.on : before.on,
+          mode: body.mode === 'motion' || body.mode === 'person' ? body.mode : before.mode,
+        });
+        db.setSetting('guard', next);
+        db.audit(next.on ? 'guard.on' : 'guard.off', { deviceId: device.id, mode: next.mode });
+        if (next.on !== before.on && platform === 'darwin') {
+          const text = next.on ? `מצב שמירה הופעל מ־${device.name || 'מכשיר מצומד'}. המצלמה של המק פועלת.` : 'מצב שמירה כובה.';
+          void exec('osascript', ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "Brain"', '-e', 'end run', text]).catch(() => {});
+        }
+        if (next.on !== before.on || next.mode !== before.mode) {
+          if (before.on && next.on) await guard.apply().then(() => guard.pause()).then(() => guard.resume());
+          else await guard.apply();
+        }
+        return send(res, 200, guardView());
+      }
+    }
+    const guardPicture = path.match(/^\/api\/guard\/pictures\/(\d{10,16})$/);
+    if (guardPicture && method === 'GET') {
+      const file = guard?.picture(guardPicture[1]);
+      if (!file) throw new HttpError(404, 'התמונה לא נמצאה');
+      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400' });
+      res.end(await readFile(file));
+      return;
+    }
+    if (path === '/api/guard/pictures' && method === 'DELETE') {
+      await guard?.clear();
+      db.setSetting('guard.events', []);
+      db.audit('guard.cleared', { deviceId: device.id });
+      return send(res, 200, { ok: true });
+    }
+
+    if (path === '/api/home' && method === 'GET') return send(res, 200, await homeView());
+    if (path === '/api/tasks' && method === 'GET') return send(res, 200, await tasksView());
+
+    if (path === '/api/routines') {
+      if (method === 'GET') {
+        return send(res, 200, {
+          routines: routines(),
+          coins: coinList(),
+          coinsEnabled: Boolean(coins),
+          last: routineState().last ?? {},
+          google: Boolean(toolContext.google && (await toolContext.google.status().catch(() => null))?.accounts.length),
+          agentsAvailable: Boolean(toolContext.agents),
+          hooks: await hookFiles.status(),
+          lastHook: db.getSetting('agents.lastHook', null),
+        });
+      }
+      if (method === 'PATCH') {
+        const body = await readJson(req);
+        const current = routines() as unknown as Record<string, Record<string, unknown>>;
+        for (const [k, v] of Object.entries(body)) {
+          if (!(k in current) || !v || typeof v !== 'object') throw new HttpError(400, 'רוטינה לא מוכרת');
+          current[k] = { ...current[k], ...(v as Record<string, unknown>) };
+        }
+        const next = routineSettings(current);
+        db.setSetting('routines', next);
+        db.audit('routines.changed', { deviceId: device.id, ...body });
+        return send(res, 200, { routines: next });
+      }
+    }
+
+    // The coin watch list: symbols as the user types them ("btc", "kas").
+    if (path === '/api/coins' && method === 'PUT') {
+      if (!coins) throw new HttpError(503, 'מחירי מטבעות לא זמינים');
+      const body = await readJson(req);
+      const raw = Array.isArray(body.symbols) ? body.symbols.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : null;
+      if (!raw) throw new HttpError(400, 'רשימה לא תקינה');
+      if (raw.length > MAX_COINS) throw new HttpError(400, `עד ${MAX_COINS} מטבעות`);
+      const list: Coin[] = [];
+      const unknown: string[] = [];
+      for (const sym of raw) {
+        let c: Coin | null = null;
+        try {
+          c = await coins.resolve(sym);
+        } catch (err) {
+          throw new HttpError(502, err instanceof CoinError ? err.message : 'החיפוש נכשל');
+        }
+        if (!c) unknown.push(sym.trim());
+        else if (!list.some((x) => x.id === c!.id)) list.push(c);
+      }
+      if (unknown.length) throw new HttpError(400, `לא מצאתי: ${unknown.join(', ')}`);
+      db.setSetting('coins.list', list);
+      db.audit('coins.changed', { deviceId: device.id, coins: list.map((c) => c.symbol) });
+      return send(res, 200, { coins: list });
+    }
+
+    if (path === '/api/agents/hooks') {
+      if (method === 'GET') {
+        return send(res, 200, { ...(await hookFiles.status()), last: db.getSetting('agents.lastHook', null) });
+      }
+      if (method === 'POST') {
+        const result = await hookFiles.install();
+        db.audit('agent.hooks.installed', { deviceId: device.id, claude: result.claude, codex: result.codex });
+        return send(res, 200, { result, status: await hookFiles.status() });
+      }
+    }
+
+    // A message from the Tasks screen to a Claude Code / Codex conversation: the user's own words and tap.
+    if (path === '/api/agents/send' && method === 'POST') {
+      const ag = toolContext.agents;
+      if (!ag) throw new HttpError(503, 'סוכני קוד לא זמינים');
+      const body = await readJson(req);
+      const message = typeof body.message === 'string' ? body.message.trim() : '';
+      if (!message) throw new HttpError(400, 'ההודעה ריקה');
+      if (message.length > 8000) throw new HttpError(413, 'ההודעה ארוכה מדי');
+      const session = typeof body.sessionId === 'string' ? ag.sessions(40).find((x) => x.id === body.sessionId) : undefined;
+      if (!session) throw new HttpError(404, 'השיחה של הסוכן לא נמצאה');
+      try {
+        const job = ag.send(session, message);
+        db.audit('agent.message', { deviceId: device.id, sessionId: session.id, agent: session.agent, chars: message.length });
+        return send(res, 200, { status: job.status, runAt: job.runAt ?? null });
+      } catch (err) {
+        throw new HttpError(409, (err as Error).message);
+      }
+    }
+
+    // "Continue" on the Tasks screen: the user's own tap is the approval.
+    if (path === '/api/agents/continue' && method === 'POST') {
+      const ag = toolContext.agents;
+      if (!ag) throw new HttpError(503, 'סוכני קוד לא זמינים');
+      const body = await readJson(req);
+      const session = typeof body.sessionId === 'string' ? ag.sessions(40).find((x) => x.id === body.sessionId) : undefined;
+      if (!session) throw new HttpError(404, 'השיחה של הסוכן לא נמצאה');
+      try {
+        const job = ag.send(session, 'המשך');
+        db.audit('agent.continue', { deviceId: device.id, sessionId: session.id, agent: session.agent });
+        return send(res, 200, { status: job.status, runAt: job.runAt ?? null });
+      } catch (err) {
+        throw new HttpError(409, (err as Error).message);
+      }
+    }
 
     if (path === '/api/conversations' && method === 'GET') return send(res, 200, db.listConversations());
 

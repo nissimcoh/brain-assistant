@@ -232,3 +232,31 @@ test('static files are served and path traversal is blocked', async () => {
   const traversal2 = await fetch(`${base}/%2e%2e/server/db.ts`);
   assert.notEqual(traversal2.status, 200);
 });
+
+test('Siri / Shortcuts: one question, one answer; a follow-up continues; a new key replaces the old', async () => {
+  const token = await pairDevice('אייפון לשאלות');
+  const H = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const key = (await (await fetch(`${base}/api/shortcut`, { method: 'POST', headers: H })).json()) as { token: string };
+  const S = { authorization: `Bearer ${key.token}`, 'content-type': 'application/json' };
+
+  const first = (await (await fetch(`${base}/api/ask`, { method: 'POST', headers: S, body: JSON.stringify({ text: 'מה נשמע?' }) })).json()) as {
+    answer: string; conversationId: string; done: boolean;
+  };
+  assert.equal(first.answer, 'שלום, מה שלומך?');
+  assert.equal(first.done, true);
+
+  const text = await fetch(`${base}/api/ask?format=text`, { method: 'POST', headers: S, body: JSON.stringify({ text: 'ומה עוד?' }) });
+  assert.match(text.headers.get('content-type') ?? '', /text\/plain/);
+  assert.equal(await text.text(), 'שלום, מה שלומך?');
+  const conv = (await (await fetch(`${base}/api/conversations/${first.conversationId}`, { headers: H })).json()) as { messages: { role: string }[] };
+  assert.equal(conv.messages.filter((m) => m.role === 'user').length, 2, 'the follow-up went into the same conversation');
+
+  const empty = await fetch(`${base}/api/ask`, { method: 'POST', headers: S, body: JSON.stringify({ text: ' ' }) });
+  assert.equal(empty.status, 400);
+
+  const st = (await (await fetch(`${base}/api/shortcut`, { headers: H })).json()) as { active: boolean };
+  assert.equal(st.active, true);
+  await fetch(`${base}/api/shortcut`, { method: 'POST', headers: H });
+  const old = await fetch(`${base}/api/ask`, { method: 'POST', headers: S, body: JSON.stringify({ text: 'שוב' }) });
+  assert.equal(old.status, 401, 'the old key no longer works');
+});

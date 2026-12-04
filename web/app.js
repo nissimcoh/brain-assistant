@@ -169,12 +169,15 @@ function showPair(message) {
   updateInputSize();
   $('#draft-warning').hidden = true;
   $('#chat-screen').hidden = true;
+  $('#tabs-screen').hidden = true;
   $('#pair-screen').hidden = false;
   $('#pair-error').hidden = !message;
   $('#pair-error').textContent = message || '';
   $('#startup').hidden = true;
   for (const panel of document.querySelectorAll('.sheet,.drawer,.dialog')) panel.hidden = true;
   machineSnapshot = null;
+  try { localStorage.removeItem(HOME_KEY); } catch { /* no storage */ }
+  delete $('#home-greeting').dataset.painted;
   $('#machine-metrics').hidden = true;
   $('#machine-name').textContent = 'המק שלי';
   $('#machine-apps').replaceChildren();
@@ -188,19 +191,26 @@ function warm() {
   api('/api/warm', { method: 'POST', body: JSON.stringify({ newConversation: !store.conversationId }) }).catch(() => {});
 }
 
+/** The app after pairing: a tab (Home at first), or the conversation a notification pointed at. */
 async function showChat() {
   $('#pair-screen').hidden = true;
-  $('#chat-screen').hidden = false;
   $('#startup').hidden = true;
+  const target = startConversation;
+  startConversation = null;
+  if (target) {
+    store.conversationId = target;
+    showChatScreen();
+  } else if ($('#chat-screen').hidden) {
+    showTab(state.tab || 'home');
+  }
   restoreDraft();
   if (!navigator.onLine) { state.online = false; renderStatus(); return; }
   warm();
   remindGoogleRenewal();
   void syncPush();
-  const restore = store.conversationId;
   await Promise.all([
     refreshStatus(),
-    restore && !state.streaming ? openConversation(restore) : Promise.resolve(),
+    target && !state.streaming ? openConversation(target) : Promise.resolve(),
   ]);
 }
 
@@ -806,6 +816,16 @@ if (matchMedia('(any-pointer: coarse)').matches || iosHome) {
     // Then the app fills the whole screen; with the keyboard up, nothing changes.
     if (iosHome && /iPhone|iPod/.test(navigator.userAgent) && restingHeight > layout &&
         layout >= restLayout - 1 && visible >= layout - 1) {
+      root.style.setProperty('--scene-h', restingHeight + 'px');
+      root.style.setProperty('--covered', '0px');
+      root.style.setProperty('--app-h', restingHeight + 'px');
+      root.style.setProperty('--app-top', '0px');
+      return;
+    }
+    // No keyboard, yet the visible area is a little shorter than the screen (iOS reports the area above the
+    // home indicator): the app still fills the screen, or a strip shows under it and the tab bar floats up.
+    // A keyboard takes far more than 150 points, so anything less is not one.
+    if (iosHome && /iPhone|iPod/.test(navigator.userAgent) && !editing && restingHeight > visible && restingHeight - visible < 150) {
       root.style.setProperty('--scene-h', restingHeight + 'px');
       root.style.setProperty('--covered', '0px');
       root.style.setProperty('--app-h', restingHeight + 'px');
@@ -1426,7 +1446,10 @@ const setCameraState = (text) => { $('#camera-state').textContent = text; };
 
 async function openCamera() {
   closeDrawer();
+  sound.prepare();
   cameraSheet.hidden = false;
+  $('#camera-sound').hidden = true;
+  $('#camera-sound-note').textContent = '';
   $('#camera-frame').hidden = true;
   $('#camera-live').hidden = true;
   $('#camera-start').hidden = $('#camera-stop').hidden = true;
@@ -1438,6 +1461,7 @@ async function openCamera() {
       setCameraState('המצלמה של המק לא מחוברת לבריין. במק: npm run apple:setup, ולאשר את המצלמה.');
       return;
     }
+    sound.configure(info);
     void startLive();
   } catch (err) {
     if (!handleUnauthorized(err)) setCameraState(err.message || 'המק לא זמין.');
@@ -1446,6 +1470,8 @@ async function openCamera() {
 
 async function startLive() {
   stopLive();
+  sound.prepare();
+  sound.stats.opened = Date.now();
   const controller = new AbortController();
   cameraController = controller;
   $('#camera-start').hidden = true;
@@ -1455,8 +1481,12 @@ async function startLive() {
   let seconds = 300;
   const started = Date.now();
   try {
-    const res = await api('/api/camera/live', { signal: controller.signal });
+    const q = new URLSearchParams({ v: '2' });
+    if (sound.canListen) q.set('listen', '1');
+    if (sound.canTalk) q.set('talk', '1');
+    const res = await api(`/api/camera/live?${q}`, { signal: controller.signal });
     seconds = Number(res.headers.get('x-live-seconds')) || seconds;
+    sound.started(res.headers.get('x-live-audio') || 'off');
     const reader = res.body.getReader();
     let buf = new Uint8Array(0);
     while (true) {
@@ -1466,11 +1496,19 @@ async function startLive() {
       joined.set(buf);
       joined.set(value, buf.length);
       buf = joined;
-      while (buf.length >= 4) {
-        const len = ((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >>> 0;
-        if (buf.length < 4 + len) break;
-        showCameraFrame(buf.slice(4, 4 + len));
-        buf = buf.slice(4 + len);
+      // [kind][length][bytes]: 1 = a picture, 2 = sound from the Mac's microphone.
+      while (buf.length >= 5) {
+        const kind = buf[0];
+        const len = ((buf[1] << 24) | (buf[2] << 16) | (buf[3] << 8) | buf[4]) >>> 0;
+        if (buf.length < 5 + len) break;
+        const body = buf.slice(5, 5 + len);
+        buf = buf.slice(5 + len);
+        if (kind === 2) {
+          sound.play(body);
+          continue;
+        }
+        showCameraFrame(body);
+        if (!frames && sound.stats.opened) sound.stats.firstFrame = Date.now() - sound.stats.opened;
         frames++;
         const left = Math.max(0, seconds - Math.round((Date.now() - started) / 1000));
         setCameraState(`צפייה חיה · נשארו ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
@@ -1483,6 +1521,7 @@ async function startLive() {
   } finally {
     if (cameraController === controller) {
       cameraController = null;
+      sound.stopped();
       $('#camera-live').hidden = true;
       $('#camera-stop').hidden = true;
       $('#camera-start').hidden = false;
@@ -1490,6 +1529,304 @@ async function startLive() {
     }
   }
 }
+
+// ---------------- sound in the live view ----------------
+// Listening: 16 kHz mono 16-bit sound from the Mac's microphone, played as it comes.
+// Talking: the phone's microphone, sent in quarter-second pieces to the Mac's speakers. While talking,
+// the sound from the house is muted, so you don't hear yourself back from the Mac.
+const RATE = 16000;
+const sound = {
+  ctx: null,
+  gain: null,
+  next: 0,
+  canListen: false,
+  canTalk: false,
+  listening: true,
+  talking: false,
+  live: false,
+  mic: null,
+  sending: 0,
+  received: 0,
+  checkTimer: 0,
+  /** Measured on the phone, for "technical details". */
+  stats: { opened: 0, firstFrame: -1, bytes: 0, sent: 0, failed: 0, callbacks: 0, micMs: -1, peak: 0 },
+  diagTimer: 0,
+
+  /** iOS: sound from a web page follows the ring/silent switch and, once the microphone was used, the earpiece.
+   *  Asking for "playback" plays it through the speaker even in silent mode (Safari 16.4+). */
+  session(type) {
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = type;
+    } catch { /* not supported */ }
+  },
+
+  /** Called inside the tap that opens the camera: iOS only lets sound start from a tap. */
+  prepare() {
+    this.session('playback');
+    try {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AC();
+        this.gain = this.ctx.createGain();
+        this.gain.connect(this.ctx.destination);
+      }
+      void this.ctx.resume();
+    } catch {
+      this.ctx = null;
+    }
+  },
+
+  configure(info) {
+    this.canListen = Boolean(info.microphone) && Boolean(this.ctx);
+    this.canTalk = Boolean(info.speaker) && Boolean(navigator.mediaDevices?.getUserMedia) && Boolean(this.ctx);
+    const note = $('#camera-sound-note');
+    if (info.micState === 'old-helper') note.textContent = 'לשמע צריך לעדכן את Brain Helper: במק, npm run apple:setup ולאשר את המיקרופון.';
+    else if (!info.microphone && info.speaker) note.textContent = 'כדי לשמוע מהבית צריך לאשר במק את המיקרופון: npm run apple:setup.';
+    else note.textContent = '';
+  },
+
+  started(state) {
+    this.live = true;
+    this.next = 0;
+    this.received = 0;
+    this.stats = { opened: this.stats.opened || Date.now(), firstFrame: -1, bytes: 0, sent: 0, failed: 0, callbacks: 0, micMs: -1, peak: 0 };
+    clearInterval(this.diagTimer);
+    this.diagTimer = setInterval(() => void this.diag(), 1000);
+    clearTimeout(this.checkTimer);
+    // Nothing heard after a few seconds: say which side is silent, instead of leaving it a mystery.
+    if (this.canListen && state === 'on') {
+      this.checkTimer = setTimeout(() => {
+        if (!this.live || !this.listening) return;
+        if (!this.received) $('#camera-sound-note').textContent = 'המק לא שולח שמע. במק: הגדרות מערכת ← פרטיות ואבטחה ← מיקרופון ← Brain Helper צריך להיות מופעל, ואז npm run apple:setup.';
+        else if (this.ctx?.state !== 'running') $('#camera-sound-note').textContent = 'השמע מגיע אבל הטלפון לא משמיע אותו. הקש על "שמע מהבית".';
+      }, 4000);
+    }
+    const row = $('#camera-sound');
+    row.hidden = !(this.canListen || this.canTalk);
+    $('#camera-listen').disabled = !this.canListen || state === 'mic-denied';
+    $('#camera-talk').disabled = !this.canTalk;
+    if (state === 'mic-denied') $('#camera-sound-note').textContent = 'במק אין הרשאה למיקרופון. הגדרות מערכת ← פרטיות ואבטחה ← מיקרופון ← Brain Helper.';
+    else if (state.startsWith('error')) $('#camera-sound-note').textContent = 'השמע במק לא נפתח. התמונה ממשיכה.';
+    this.render();
+  },
+
+  stopped() {
+    this.live = false;
+    clearTimeout(this.checkTimer);
+    clearInterval(this.diagTimer);
+    this.stopTalking();
+    $('#camera-sound').hidden = true;
+  },
+
+  render() {
+    $('#camera-listen').setAttribute('aria-pressed', String(this.listening && this.canListen));
+    $('#camera-listen span').textContent = this.listening && this.received ? 'שומע מהבית' : this.listening ? 'שמע מהבית' : 'שמע מושתק';
+    $('#camera-talk').setAttribute('aria-pressed', String(this.talking));
+    $('#camera-talk span').textContent = this.talking ? 'סיום דיבור' : 'דבר ברמקול';
+    // Both at once, like a call: echo is cancelled on the Mac (voice processing) and on the phone (getUserMedia).
+    if (this.gain) this.gain.gain.value = this.listening ? 1 : 0;
+  },
+
+  /** Where the sound stops, if it does: the Mac's side and the phone's, every second while the view is open. */
+  async diag() {
+    if (!this.live || !$('#camera-diag').open) return;
+    let d;
+    try {
+      d = await (await api('/api/camera/diag', { signal: AbortSignal.timeout(3000) })).json();
+    } catch {
+      return;
+    }
+    const kb = (n) => `${Math.round((n || 0) / 1024)}KB`;
+    // Loudest sound in the last second, in dB (0 = as loud as can be; below -60 is practically silence).
+    const db = (p) => (p > 0 ? `${Math.round(20 * Math.log10(p))}dB` : 'שקט מוחלט');
+    const phonePeak = this.stats.peak;
+    this.stats.peak = 0;
+    const ms = (n) => (n == null || n < 0 ? '—' : n < 1000 ? `${n}ms` : `${(n / 1000).toFixed(1)}s`);
+    const h = d.helper || {};
+    const sv = d.server || {};
+    const st = this.stats;
+    const lines = d.live
+      ? [
+          `מק · מיקרופון: ${h.mic ?? '?'} · שמע: ${h.state ?? '?'} · ${h.engineRunning ? 'מנוע שמע פועל' : 'מנוע שמע לא פועל'} · ביטול הד ${h.echo ? 'פועל' : 'כבוי'}`,
+          `מק · התקן קלט: ${h.input || '?'}`,
+          `מק · שמע מוכן אחרי ${ms(h.audioReadyMs)} · מצלמה אחרי ${ms(h.cameraReadyMs)} · הקלטה ראשונה ${ms(h.firstMicMs)}`,
+          `מק · הוקלט ${kb(h.micBytes)} · נשלח לטלפון ${kb(sv.audioSent)} · עוצמה ${db(h.peak)}`,
+          `טלפון · התקבל ${kb(st.bytes)} · עוצמה ${db(phonePeak)} · ${this.listening ? 'לא מושתק' : 'מושתק'} · רמקול ${this.ctx?.state ?? 'אין'} ${this.ctx?.sampleRate ?? ''}Hz · ${navigator.audioSession ? `session ${navigator.audioSession.type}` : 'בלי audioSession'}`,
+          `טלפון · תמונה ראשונה אחרי ${ms(st.firstFrame)} · מיקרופון נפתח אחרי ${ms(st.micMs)}`,
+          `דיבור · נשלחו ${st.sent} (נכשלו ${st.failed}, עיבודים ${st.callbacks}) · הגיעו למק ${sv.talkChunks ?? 0} · הושמעו ${h.talkPlayed ?? 0} · ראשון אחרי ${ms(sv.firstTalkMs)}`,
+        ]
+      : ['הצפייה לא פעילה.'];
+    $('#camera-diag-text').textContent = lines.join('\n');
+  },
+
+  play(bytes) {
+    this.stats.bytes += bytes.length;
+    if (!this.ctx || !this.live || bytes.length < 2) return;
+    if (!this.received++) {
+      $('#camera-sound-note').textContent = '';
+      this.render();
+    }
+    if (this.ctx.state !== 'running') void this.ctx.resume();
+    const n = bytes.length >> 1;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, n * 2);
+    // Made at the phone's own rate (Safari may refuse a 16 kHz buffer), stretched in between.
+    const rate = this.ctx.sampleRate;
+    const m = Math.max(1, Math.round((n * rate) / RATE));
+    let buffer;
+    try {
+      buffer = this.ctx.createBuffer(1, m, rate);
+    } catch {
+      return;
+    }
+    const out = buffer.getChannelData(0);
+    const step = (n - 1) / Math.max(1, m - 1);
+    let peak = 0;
+    for (let i = 0; i < m; i++) {
+      const x = i * step;
+      const j = Math.floor(x);
+      const a = view.getInt16(j * 2, true);
+      const b = j + 1 < n ? view.getInt16((j + 1) * 2, true) : a;
+      out[i] = (a + (b - a) * (x - j)) / 32768;
+      if (Math.abs(out[i]) > peak) peak = Math.abs(out[i]);
+    }
+    this.stats.peak = Math.max(this.stats.peak, peak);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(this.gain);
+    const now = this.ctx.currentTime;
+    // A little room for the network; a growing delay is dropped rather than kept.
+    if (this.next < now + 0.05 || this.next > now + 1) this.next = now + 0.2;
+    src.start(this.next);
+    this.next += buffer.duration;
+  },
+
+  async toggleTalk() {
+    if (this.talking) return this.stopTalking();
+    if (!this.canTalk || !this.live) return;
+    let stream;
+    const asked = Date.now();
+    try {
+      await this.ctx.resume().catch(() => {});
+      this.session('play-and-record');
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    } catch {
+      this.session('playback');
+      $('#camera-sound-note').textContent = 'אין גישה למיקרופון של הטלפון. אפשר לאשר בהגדרות של הדפדפן או של האפליקציה.';
+      return;
+    }
+    if (!this.live) {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
+    this.stats.micMs = Date.now() - asked;
+    // getUserMedia can leave the audio suspended on iPhone: without this, nothing is processed (and nothing sent).
+    await this.ctx.resume().catch(() => {});
+    const source = this.ctx.createMediaStreamSource(stream);
+    const proc = this.ctx.createScriptProcessor(2048, 1, 1);
+    const silent = this.ctx.createGain();
+    silent.gain.value = 0;
+    const ratio = this.ctx.sampleRate / RATE;
+    let pending = [];
+    let pendingLen = 0;
+    proc.onaudioprocess = (e) => {
+      this.stats.callbacks++;
+      if (!this.talking) return;
+      const input = e.inputBuffer.getChannelData(0);
+      const n = Math.floor(input.length / ratio);
+      const pcm = new Int16Array(n);
+      for (let i = 0; i < n; i++) {
+        // The average of the samples that make up each 16 kHz sample.
+        const from = Math.floor(i * ratio);
+        const to = Math.min(input.length, Math.floor((i + 1) * ratio));
+        let sum = 0;
+        for (let j = from; j < to; j++) sum += input[j];
+        const v = Math.max(-1, Math.min(1, sum / Math.max(1, to - from)));
+        pcm[i] = v < 0 ? v * 32768 : v * 32767;
+      }
+      pending.push(pcm);
+      pendingLen += n;
+      // An eighth of a second at a time: short enough to feel live, long enough not to flood the connection.
+      if (pendingLen >= RATE / 8) {
+        const all = new Int16Array(pendingLen);
+        let at = 0;
+        for (const p of pending) {
+          all.set(p, at);
+          at += p.length;
+        }
+        pending = [];
+        pendingLen = 0;
+        this.send(all);
+      }
+    };
+    source.connect(proc);
+    proc.connect(silent);
+    silent.connect(this.ctx.destination);
+    this.mic = { stream, source, proc, silent };
+    this.talking = true;
+    this.render();
+  },
+
+  send(pcm) {
+    // A slow connection drops speech instead of letting it arrive late.
+    if (this.sending > 6) {
+      this.stats.failed++;
+      return;
+    }
+    this.sending++;
+    this.stats.sent++;
+    fetch('/api/camera/talk', {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream', authorization: `Bearer ${store.token}` },
+      body: pcm.buffer,
+    })
+      .then((res) => {
+        if (!res.ok) this.stats.failed++;
+        if (res.status === 409) this.stopTalking();
+      })
+      .catch(() => {
+        this.stats.failed++;
+      })
+      .finally(() => this.sending--);
+  },
+
+  stopTalking() {
+    const m = this.mic;
+    this.mic = null;
+    this.talking = false;
+    if (m) {
+      m.proc.onaudioprocess = null;
+      try {
+        m.source.disconnect();
+        m.proc.disconnect();
+        m.silent.disconnect();
+      } catch { /* already disconnected */ }
+      for (const t of m.stream.getTracks()) t.stop();
+      this.session('playback');
+    }
+    this.render();
+  },
+};
+$('#camera-listen').addEventListener('click', () => {
+  sound.listening = !sound.listening;
+  void sound.ctx?.resume();
+  sound.render();
+});
+$('#camera-talk').addEventListener('click', () => void sound.toggleTalk());
+// A short tone through the same path as the sound from home: heard = the phone side works.
+$('#camera-beep').addEventListener('click', () => {
+  sound.prepare();
+  const ctx = sound.ctx;
+  if (!ctx) return notify('אין שמע בדפדפן הזה.');
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.frequency.value = 660;
+  g.gain.setValueAtTime(0.25, ctx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
+  osc.connect(g);
+  g.connect(sound.gain);
+  osc.start();
+  osc.stop(ctx.currentTime + 0.6);
+});
 
 function showCameraFrame(bytes) {
   const img = $('#camera-frame');
@@ -1506,6 +1843,7 @@ function stopLive(note) {
   const controller = cameraController;
   cameraController = null;
   controller?.abort();
+  sound.stopped();
   if (controller) {
     $('#camera-live').hidden = true;
     $('#camera-stop').hidden = true;
@@ -1518,6 +1856,7 @@ function stopLive(note) {
 // ---------------- conversations ----------------
 let viewSequence = 0;
 async function openConversation(id) {
+  showChatScreen();
   if (state.streaming && store.conversationId === id) return;
   cancelFollow();
   const sequence = ++viewSequence;
@@ -1877,11 +2216,9 @@ function cardAction(card) {
 }
 
 // ---------------- history drawer ----------------
-async function openDrawer() {
+/** The "more" menu: memory, settings, activity log, unpairing. */
+function openDrawer() {
   $('#drawer').hidden = false;
-  $('#search-input').value = '';
-  $('#drawer').classList.remove('searching');
-  await renderConversationList();
 }
 
 let searchTimer = null;
@@ -2094,7 +2431,7 @@ function closeDrawer() {
 }
 
 // ---------------- My Mac ----------------
-const machineSheet = $('#machine-sheet');
+const machineSheet = $('#page-mac');
 let machineRequest = 0;
 let machineSnapshot = null;
 let quitBusy = false;
@@ -2191,11 +2528,9 @@ async function quitApplication(app) {
 }
 function openMachine() {
   closeDrawer();
-  machineSheet.hidden = false;
-  $('#quit-note').textContent = '';
-  void refreshMachine();
+  showTab('mac');
 }
-for (const id of ['#mac-status','#home-mac','#machine-btn']) $(id).addEventListener('click', openMachine);
+for (const id of ['#mac-status','#home-mac']) $(id).addEventListener('click', openMachine);
 $('#camera-btn').addEventListener('click', openCamera);
 $('#camera-start').addEventListener('click', () => void startLive());
 $('#camera-stop').addEventListener('click', () => stopLive('הצפייה נעצרה.'));
@@ -2219,7 +2554,7 @@ let recording = false;
 $('#keyboard-record').addEventListener('click', () => {
   if (recording) return;
   recording = true;
-  machineSheet.hidden = true;
+  showChatScreen();
   const started = performance.now();
   const rows = ['v22  ms focus inner vv pageTop headerY composerBottom'];
   let previous = '';
@@ -2300,6 +2635,12 @@ async function checkApple() {
     row(a.calendar === 'full', `יומן${state(a.calendar)}`);
     row(a.reminders === 'full', `תזכורות${state(a.reminders)}`);
     row(a.contacts === 'full', `אנשי קשר${state(a.contacts)}`);
+    if (a.camera !== 'none') row(a.camera === 'full', `מצלמה${state(a.camera)}`);
+    if (a.microphone !== 'none') row(a.microphone === 'full', `מיקרופון (שמע בצפייה חיה)${state(a.microphone)}`);
+    if (a.whatsapp !== 'none') {
+      const ready = a.whatsapp === 'installed' && a.accessibility === 'full';
+      row(ready, `שליחה ב־WhatsApp${a.whatsapp !== 'installed' ? ' · WhatsApp לא מותקן במק' : a.accessibility !== 'full' ? ' · צריך הרשאת נגישות (npm run apple:setup)' : ''}`);
+    }
     const li = document.createElement('li');
     li.className = 'hint';
     li.textContent = 'פתקים והודעות: נבדקים בשימוש (npm run apple:setup מאשר אותם)';
@@ -2640,6 +2981,648 @@ async function openActivity() {
   }
 }
 
+// ---------------- tabs: Home, Tasks, Routines, Chats, My Mac ----------------
+const TABS = ['home', 'tasks', 'routines', 'chats', 'mac'];
+let startConversation = null;
+function tabFromUrl(url) {
+  try {
+    const t = new URL(url, location.href).hash.slice(1);
+    return TABS.includes(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function showChatScreen() {
+  $('#tabs-screen').hidden = true;
+  $('#chat-screen').hidden = false;
+}
+
+function showTab(name) {
+  if (!TABS.includes(name)) name = 'home';
+  state.tab = name;
+  // Leaving the conversation: an answer still streaming goes on at the Mac.
+  $('#chat-screen').hidden = true;
+  $('#tabs-screen').hidden = false;
+  for (const t of TABS) $(`#page-${t}`).hidden = t !== name;
+  for (const b of document.querySelectorAll('.tabbar button')) {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
+  $(`#page-${name}`).scrollTop = 0;
+  if (name === 'home') void renderHome();
+  else if (name === 'tasks') void renderTasks();
+  else if (name === 'routines') void renderRoutines();
+  else if (name === 'chats') {
+    $('#search-input').value = '';
+    void renderConversationList();
+  } else if (name === 'mac') {
+    $('#quit-note').textContent = '';
+    void refreshMachine();
+    void renderGuard();
+  }
+}
+
+/** Refreshes the open tab (coming back to the app). */
+function refreshTab() {
+  if (!store.token || $('#tabs-screen').hidden) return;
+  if (state.tab === 'home') void renderHome();
+  else if (state.tab === 'tasks') void renderTasks();
+}
+
+const svgIcon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const hm = (ms) => new Date(ms).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+function setBadge(n) {
+  const b = $('#tasks-badge');
+  b.hidden = !n;
+  b.textContent = n > 9 ? '9+' : String(n || '');
+}
+
+// ---- Home
+let homeSeq = 0;
+// The last Home is kept on the phone, so the screen appears at once and is refreshed in place.
+const HOME_KEY = 'brain.home';
+async function renderHome() {
+  const seq = ++homeSeq;
+  if (!$('#home-greeting').dataset.painted) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(HOME_KEY) || 'null');
+      if (saved) paintHome(saved);
+    } catch { /* nothing kept */ }
+  }
+  let h;
+  try {
+    h = await (await api('/api/home', { signal: AbortSignal.timeout(25000) })).json();
+  } catch (err) {
+    if (handleUnauthorized(err) || seq !== homeSeq) return;
+    $('#home-today-note').textContent = 'המק לא זמין כרגע. מוצג המצב האחרון.';
+    return;
+  }
+  if (seq !== homeSeq) return;
+  markOnline();
+  paintHome(h);
+  try { localStorage.setItem(HOME_KEY, JSON.stringify(h)); } catch { /* full or private mode */ }
+}
+
+function paintHome(h) {
+  $('#home-greeting').dataset.painted = '1';
+  $('#home-greeting').textContent = h.greeting;
+  $('#home-date').textContent = h.date;
+
+  const pend = $('#home-pending');
+  pend.hidden = !h.pending.count;
+  setBadge(h.pending.count);
+  if (h.pending.first) {
+    $('#home-pending-count').textContent = String(h.pending.count);
+    $('#home-pending-what').textContent = [h.pending.first.label, h.pending.first.title].filter(Boolean).join(' · ');
+    pend.onclick = () => (h.pending.count > 1 ? showTab('tasks') : openConversation(h.pending.first.conversationId));
+  }
+
+  const notes = [];
+  const events = $('#home-events');
+  events.replaceChildren();
+  if (h.events.ok) {
+    if (!h.events.value.length) events.append(el$('li', 'empty-row', 'אין עוד אירועים היום'));
+    for (const e of h.events.value.slice(0, 4)) {
+      const li = el$('li', 'event');
+      const time = el$('span', 'time', e.time || 'כל היום');
+      time.dir = 'ltr';
+      li.append(time, el$('span', 'title', e.title));
+      events.append(li);
+    }
+    if (h.events.value.length > 4) events.append(el$('li', 'empty-row', `ועוד ${h.events.value.length - 4}`));
+  } else notes.push(`יומן: ${h.events.error}`);
+
+  const rem = $('#home-reminders');
+  rem.replaceChildren();
+  if (h.reminders.ok) {
+    for (const r of h.reminders.value.slice(0, 5)) {
+      const li = el$('li', 'reminder');
+      li.append(el$('span', 'ring'), el$('span', 'title', r.title));
+      if (r.late) li.append(el$('small', 'late', 'באיחור'));
+      else if (r.due) li.append(el$('small', '', r.due));
+      rem.append(li);
+    }
+  } else notes.push(`תזכורות: ${h.reminders.error}`);
+
+  const mail = $('#home-mail');
+  mail.replaceChildren();
+  if (h.mail.ok) {
+    for (const m of h.mail.value) mail.append(el$('span', 'chip', `${m.unread}${m.more ? '+' : ''} מיילים · ${m.label}`));
+  } else notes.push(`מייל: ${h.mail.error}`);
+  $('#home-today-note').textContent = notes.join(' · ');
+
+  $('#home-coins-card').hidden = !h.coinsEnabled;
+  const coins = $('#home-coins');
+  coins.replaceChildren();
+  $('#home-coins-note').textContent = '';
+  if (h.coins.ok) {
+    if (!h.coins.value.length) $('#home-coins-note').textContent = 'אין מטבעות ברשימה. מוסיפים בלשונית רוטינות.';
+    for (const c of h.coins.value) {
+      const li = el$('li');
+      const sym = el$('strong', '', c.symbol);
+      const price = el$('span', 'price', c.price);
+      const change = el$('span', `change ${c.change > 0 ? 'up' : c.change < 0 ? 'down' : ''}`, c.changeText);
+      for (const x of [sym, price, change]) x.dir = 'ltr';
+      li.append(sym, price, change);
+      coins.append(li);
+    }
+  } else $('#home-coins-note').textContent = h.coins.error;
+}
+
+// ---- Tasks
+const AGENT_STATE = { working: 'עובד עכשיו', finished: 'סיים ומחכה לך', stopped: 'נעצר באמצע', limited: 'נגמר ה־usage', error: 'נעצר בשגיאה' };
+let tasksSeq = 0;
+async function renderTasks() {
+  const seq = ++tasksSeq;
+  const body = $('#tasks-body');
+  let t;
+  try {
+    t = await (await api('/api/tasks', { signal: AbortSignal.timeout(15000) })).json();
+  } catch (err) {
+    if (handleUnauthorized(err) || seq !== tasksSeq) return;
+    body.replaceChildren(el$('p', 'hint', 'המק לא זמין כרגע.'));
+    return;
+  }
+  if (seq !== tasksSeq) return;
+  markOnline();
+  setBadge(t.pending.length);
+  body.replaceChildren();
+  const section = (title, cls = '') => {
+    body.append(el$('h2', `section-title ${cls}`, title));
+    const box = el$('div', 'card list-card');
+    body.append(box);
+    return box;
+  };
+
+  if (t.pending.length) {
+    const box = section('ממתין לך', 'accent');
+    box.classList.add('pending-card');
+    for (const a of t.pending) {
+      const row = el$('button', 'task-row');
+      row.type = 'button';
+      const text = el$('span', 'task-text');
+      const sub = el$('span', 'task-sub');
+      withNumbers(sub, a.summary);
+      text.append(el$('strong', '', a.label), sub);
+      if (a.conversationTitle) text.append(el$('small', '', a.conversationTitle));
+      row.append(text);
+      row.insertAdjacentHTML('beforeend', svgIcon('<path d="m15 18-6-6 6-6"/>'));
+      row.onclick = () => openConversation(a.conversationId);
+      box.append(row);
+    }
+  }
+
+  if (t.background.length) {
+    const box = section('בריין עובד על זה במק');
+    for (const r of t.background) {
+      const row = el$('button', 'task-row');
+      row.type = 'button';
+      const text = el$('span', 'task-text');
+      text.append(el$('strong', '', r.title), el$('span', 'task-sub', r.progress || 'עובד…'));
+      row.append(el$('span', 'dot working'), text);
+      row.onclick = () => openConversation(r.conversationId);
+      box.append(row);
+    }
+  }
+
+  if (t.agents.length) {
+    const box = section('סוכני קוד');
+    for (const a of t.agents) {
+      const row = el$('div', 'task-row agent-row');
+      const text = el$('span', 'task-text');
+      const status = a.resumeAt ? `ימשיך לבד ב־${hm(a.resumeAt)}` : AGENT_STATE[a.state] || a.state;
+      text.append(el$('strong', '', `${a.agentName} · ${a.project}`), el$('span', `task-sub state-${a.state}`, `${status} · ${when(a.updatedAt)}`));
+      if (a.last) {
+        const last = el$('small', 'agent-last', a.last);
+        last.dir = 'auto';
+        last.title = 'לחיצה מציגה הכול';
+        last.onclick = () => last.classList.toggle('open');
+        text.append(last);
+      }
+      row.append(el$('span', `dot ${a.state}`), text);
+      box.append(row);
+      if (a.state !== 'working' && !a.resumeAt) {
+        const reply = el$('form', 'agent-reply');
+        const input = document.createElement('textarea');
+        input.rows = 1;
+        input.placeholder = `הודעה ל־${a.agentName}… (ריק = "המשך")`;
+        input.setAttribute('aria-label', `הודעה ל־${a.agentName} ב־${a.project}`);
+        input.oninput = () => {
+          input.style.height = 'auto';
+          input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+        };
+        const go = el$('button', 'secondary small', 'שליחה');
+        go.type = 'submit';
+        reply.append(input, go);
+        reply.onsubmit = (ev) => {
+          ev.preventDefault();
+          void messageAgent(a, input, go);
+        };
+        box.append(reply);
+      }
+    }
+  }
+
+  if (!t.pending.length && !t.background.length && !t.agents.length) {
+    body.append(el$('p', 'empty-page', 'אין כרגע משימות פתוחות. כשבריין או סוכן קוד יעבדו על משהו, או כשמשהו יחכה לאישור שלך, זה יופיע כאן.'));
+  }
+
+  if (t.done.length) {
+    const box = section('הושלם היום', 'muted');
+    box.classList.add('done-card');
+    for (const d of t.done) {
+      const row = el$('button', 'task-row done-row');
+      row.type = 'button';
+      row.append(el$('span', d.ok ? 'task-text' : 'task-text failed', d.ok ? d.label : `${d.label} · נכשל`), el$('small', 'when', hm(d.at)));
+      row.onclick = () => openConversation(d.conversationId);
+      box.append(row);
+    }
+  }
+}
+
+async function messageAgent(a, input, button) {
+  const message = input.value.trim() || 'המשך';
+  const sure = await confirmDialog({
+    title: `לשלוח ל־${a.agentName}?`,
+    message: `${a.project}: "${message.length > 140 ? `${message.slice(0, 140)}…` : message}". הוא יעבוד במק עם ההרשאות שלו, ותקבל התראה כשיסיים.`,
+    confirm: 'שליחה',
+  });
+  if (!sure) return;
+  button.disabled = true;
+  try {
+    const r = await (await api('/api/agents/send', { method: 'POST', body: JSON.stringify({ sessionId: a.id, message }) })).json();
+    input.value = '';
+    button.textContent = r.status === 'scheduled' && r.runAt ? `יישלח ב־${hm(r.runAt)}` : 'נשלח';
+    setTimeout(() => void renderTasks(), 2500);
+  } catch (err) {
+    button.disabled = false;
+    if (!handleUnauthorized(err)) notify(err.message);
+  }
+}
+
+async function continueAgent(a, button) {
+  const sure = await confirmDialog({ title: `לשלוח ל־${a.agentName} "המשך"?`, message: `${a.project}. הוא ימשיך לעבוד במק עם ההרשאות שלו.`, confirm: 'שליחה' });
+  if (!sure) return;
+  button.disabled = true;
+  try {
+    const r = await (await api('/api/agents/continue', { method: 'POST', body: JSON.stringify({ sessionId: a.id }) })).json();
+    button.textContent = r.status === 'scheduled' && r.runAt ? `ב־${hm(r.runAt)}` : 'נשלח';
+    setTimeout(() => void renderTasks(), 2500);
+  } catch (err) {
+    button.disabled = false;
+    if (!handleUnauthorized(err)) notify(err.message);
+  }
+}
+
+// ---- Routines
+const ROUTINES = [
+  { key: 'agentWaiting', title: 'עדכונים מסוכני קוד', text: 'כש־Claude Code או Codex במק מסיים משימה או צריך אישור ממך, מגיעה התראה לטלפון עם מה שהוא כתב. בלשונית משימות אפשר לענות לו.' },
+  { key: 'autoResume', title: 'המשך אוטומטי אחרי מגבלת שימוש', text: 'בקשה ששלחת לסוכן מבריין ונעצרה כי נגמר ה־usage ממשיכה לבד כשהמגבלה מתאפסת.' },
+  { key: 'importantMail', title: 'מייל חשוב', text: 'התראה על מייל חדש ש־Gmail מסמן כחשוב. מה שמגיע בשעות השקטות מגיע יחד בבוקר.' },
+  { key: 'morning', title: 'סיכום בוקר', text: 'התראה עם היומן, התזכורות, המיילים והמטבעות. נכתב במק בלי מודל.' },
+  { key: 'coinAlert', title: 'התראת מטבעות', text: 'כשמטבע מהרשימה זז ביום יותר מהסף. פעם ביום לכל כיוון.' },
+];
+
+/** One line per routine: is it working, and when did it last do something. */
+function routineState(key, data) {
+  const r = data.routines[key];
+  const last = data.last || {};
+  const ago = (t) => (t ? when(t) : '');
+  if (!r.on) return { text: 'כבוי', cls: 'off' };
+  if (key === 'agentWaiting') {
+    if (!data.agentsAvailable) return { text: 'פועל, אבל Claude Code ו־Codex לא נמצאו במק.', cls: 'warn' };
+    const h = data.hooks || {};
+    const connected = [h.claude && 'Claude Code', h.codex && 'Codex'].filter(Boolean);
+    if (!connected.length) return { text: 'עוד לא מחובר. לחץ "חיבור" כדי לקבל עדכונים מיד.', cls: 'warn', connect: true };
+    const missing = (h.claude === false) || (h.codex === false);
+    const lastHook = data.lastHook ? ` · עדכון אחרון ${ago(data.lastHook.at)}` : ' · עוד לא היה עדכון';
+    return { text: `פועל · מחובר ל־${connected.join(' ול־')}${lastHook}`, cls: 'ok', connect: missing };
+  }
+  if (key === 'importantMail') {
+    if (!data.google) return { text: 'פועל, אבל Google לא מחובר.', cls: 'warn' };
+    const parts = ['פועל'];
+    if (last.mailChecked) parts.push(`נבדק ${hm(last.mailChecked)}`);
+    if (last.mail) parts.push(`התראה אחרונה ${ago(last.mail)}`);
+    return { text: parts.join(' · '), cls: 'ok' };
+  }
+  if (key === 'morning') return { text: `פועל · כל יום ב־${r.time}${last.morning ? ` · נשלח לאחרונה ${ago(last.morning)}` : ''}`, cls: 'ok' };
+  if (key === 'coinAlert') return { text: `פועל${last.coins ? ` · התראה אחרונה ${ago(last.coins)}` : ' · עוד לא היה שינוי כזה'}`, cls: 'ok' };
+  return { text: 'פועל', cls: 'ok' };
+}
+
+async function connectHooks(button, note) {
+  const sure = await confirmDialog({
+    title: 'לחבר את Claude Code ו־Codex לבריין?',
+    message: 'בריין יוסיף שורה להגדרות שלהם במק (~/.claude/settings.json ו־~/.codex/config.toml), ויישמר עותק של המקור. משיחה חדשה שלהם והלאה, כל סיום או בקשת אישור יגיעו אליך.',
+    confirm: 'חיבור',
+  });
+  if (!sure) return;
+  button.disabled = true;
+  try {
+    const { result: r } = await (await api('/api/agents/hooks', { method: 'POST' })).json();
+    const say = { installed: 'חובר', already: 'כבר מחובר', missing: 'לא מותקן', conflict: 'יש לו כבר notify אחר, לא שיניתי', error: 'שגיאה' };
+    note.textContent = `Claude Code: ${say[r.claude]} · Codex: ${say[r.codex]}${r.error ? ` (${r.error})` : ''}. שיחות שכבר פתוחות במק צריך לפתוח מחדש.`;
+    setTimeout(() => void renderRoutines(), 2500);
+  } catch (err) {
+    if (!handleUnauthorized(err)) note.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+async function renderRoutines() {
+  const body = $('#routines-body');
+  let data;
+  try {
+    data = await (await api('/api/routines')).json();
+  } catch (err) {
+    if (!handleUnauthorized(err)) body.replaceChildren(el$('p', 'hint', 'המק לא זמין כרגע.'));
+    return;
+  }
+  const r = data.routines;
+  body.replaceChildren();
+  for (const def of ROUTINES) {
+    if (def.key === 'coinAlert' && !data.coinsEnabled) continue;
+    const card = el$('section', 'card routine');
+    const top = el$('div', 'routine-top');
+    const text = el$('div', 'routine-text');
+    const id = `routine-${def.key}`;
+    const label = el$('label', '', def.title);
+    label.htmlFor = id;
+    text.append(label, el$('p', 'hint', def.text));
+    const sw = document.createElement('input');
+    sw.type = 'checkbox';
+    sw.id = id;
+    sw.className = 'switch';
+    sw.setAttribute('role', 'switch');
+    sw.checked = r[def.key].on;
+    sw.onchange = async () => {
+      await saveRoutine({ [def.key]: { on: sw.checked } });
+      void renderRoutines();
+    };
+    top.append(text, sw);
+    card.append(top);
+    const st = routineState(def.key, data);
+    const line = el$('p', `routine-state ${st.cls}`, st.text);
+    line.setAttribute('role', 'status');
+    card.append(line);
+    if (st.connect) {
+      const go = el$('button', 'secondary small', 'חיבור ל־Claude Code ו־Codex');
+      go.type = 'button';
+      go.onclick = () => connectHooks(go, line);
+      card.append(go);
+    }
+
+    const option = (labelText, control) => {
+      const row = el$('label', 'routine-option');
+      row.append(el$('span', '', labelText), control);
+      card.append(row);
+    };
+    if (def.key === 'morning') {
+      const t = document.createElement('input');
+      t.type = 'time';
+      t.value = r.morning.time;
+      t.onchange = () => t.value && saveRoutine({ morning: { time: t.value } });
+      option('שעה', t);
+    } else if (def.key === 'coinAlert') {
+      option('סף', choice([3, 5, 10, 15, 20], r.coinAlert.threshold, (v) => `${v}%`, (v) => saveRoutine({ coinAlert: { threshold: v } })));
+    } else if (def.key === 'importantMail') {
+      const range = el$('span', 'quiet-range');
+      const from = document.createElement('input');
+      from.type = 'time';
+      from.value = r.importantMail.quietFrom;
+      from.setAttribute('aria-label', 'שעות שקטות מ־');
+      const to = document.createElement('input');
+      to.type = 'time';
+      to.value = r.importantMail.quietTo;
+      to.setAttribute('aria-label', 'עד');
+      from.onchange = () => from.value && saveRoutine({ importantMail: { quietFrom: from.value } });
+      to.onchange = () => to.value && saveRoutine({ importantMail: { quietTo: to.value } });
+      range.append(from, el$('span', '', '–'), to);
+      option('שעות שקטות', range);
+    } else if (def.key === 'agentWaiting') {
+      const away = document.createElement('input');
+      away.type = 'checkbox';
+      away.className = 'switch small';
+      away.setAttribute('role', 'switch');
+      away.checked = r.agentWaiting.onlyAway;
+      away.onchange = () => saveRoutine({ agentWaiting: { onlyAway: away.checked } });
+      option('רק כשאני לא ליד המק', away);
+    }
+    body.append(card);
+  }
+
+  if (data.coinsEnabled) {
+    const card = el$('section', 'card routine');
+    const label = el$('label', '', 'המטבעות שלי');
+    label.htmlFor = 'coins-input';
+    const input = document.createElement('input');
+    input.id = 'coins-input';
+    input.dir = 'ltr';
+    input.autocapitalize = 'characters';
+    input.placeholder = 'BTC, ETH, SOL';
+    input.value = data.coins.map((c) => c.symbol).join(', ');
+    const save = el$('button', 'secondary small', 'שמירה');
+    save.type = 'button';
+    const note = el$('p', 'hint', 'סמלים מופרדים בפסיק. רק מחירים ציבוריים, בלי חיבור לבורסה ובלי כמויות.');
+    note.setAttribute('role', 'status');
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        const symbols = input.value.split(/[,\s]+/).filter(Boolean);
+        const res = await (await api('/api/coins', { method: 'PUT', body: JSON.stringify({ symbols }) })).json();
+        input.value = res.coins.map((c) => c.symbol).join(', ');
+        note.textContent = 'נשמר.';
+      } catch (err) {
+        if (!handleUnauthorized(err)) note.textContent = err.message;
+      } finally {
+        save.disabled = false;
+      }
+    };
+    const row = el$('div', 'coins-edit');
+    row.append(input, save);
+    card.append(label, row, note);
+    body.append(card);
+  }
+}
+
+function choice(values, current, text, onChange) {
+  const sel = document.createElement('select');
+  for (const v of values.includes(current) ? values : [...values, current].sort((a, b) => a - b)) {
+    const o = document.createElement('option');
+    o.value = String(v);
+    o.textContent = text(v);
+    o.selected = v === current;
+    sel.append(o);
+  }
+  sel.onchange = () => onChange(Number(sel.value));
+  return sel;
+}
+
+async function saveRoutine(patch) {
+  try {
+    await api('/api/routines', { method: 'PATCH', body: JSON.stringify(patch) });
+  } catch (err) {
+    if (!handleUnauthorized(err)) {
+      notify(err.message || 'השמירה נכשלה.');
+      void renderRoutines();
+    }
+  }
+}
+
+// ---- Guard mode (on the My Mac tab)
+const guardUrls = new Map();
+async function renderGuard(data) {
+  let g = data;
+  if (!g) {
+    try {
+      g = await (await api('/api/guard')).json();
+    } catch (err) {
+      handleUnauthorized(err);
+      return;
+    }
+  }
+  const card = $('#guard-card');
+  card.hidden = !g.available;
+  if (!g.available) return;
+  $('#guard-switch').checked = g.settings.on;
+  for (const r of document.querySelectorAll('input[name="guard-mode"]')) r.checked = r.value === g.settings.mode;
+  const st = $('#guard-state');
+  st.className = 'hint';
+  if (g.settings.on && g.error) {
+    st.textContent = `לא מצליח להשגיח: ${g.error}`;
+    st.classList.add('problem');
+  } else if (g.settings.on && g.paused) st.textContent = 'מושהה בזמן שהמצלמה בשימוש (צפייה חיה או צילום).';
+  else if (g.settings.on) {
+    st.textContent = g.since ? `משגיח מאז ${hm(g.since)}. הנורית הירוקה של המצלמה דולקת.` : 'מתחיל להשגיח…';
+    st.classList.add('armed');
+  } else st.textContent = '';
+
+  const box = $('#guard-events');
+  box.replaceChildren();
+  for (const e of g.events.slice(0, 9)) {
+    const b = el$('button', 'guard-shot');
+    b.type = 'button';
+    b.setAttribute('aria-label', `תמונה מ־${hm(e.at)}`);
+    const img = document.createElement('img');
+    img.alt = '';
+    const label = el$('small', '', `${hm(e.at)}${e.people ? ` · ${e.people === 1 ? 'אדם' : `${e.people} אנשים`}` : ''}`);
+    b.append(img, label);
+    b.onclick = () => b.classList.toggle('big');
+    box.append(b);
+    void guardPicture(e.id).then((url) => { if (url) img.src = url; });
+  }
+  $('#guard-clear').hidden = !g.events.length;
+}
+
+async function guardPicture(id) {
+  if (guardUrls.has(id)) return guardUrls.get(id);
+  try {
+    const blob = await (await api(`/api/guard/pictures/${id}`)).blob();
+    const url = URL.createObjectURL(blob);
+    guardUrls.set(id, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+async function saveGuard(patch) {
+  try {
+    renderGuard(await (await api('/api/guard', { method: 'PATCH', body: JSON.stringify(patch) })).json());
+  } catch (err) {
+    if (!handleUnauthorized(err)) notify(err.message);
+    void renderGuard();
+  }
+}
+$('#guard-switch').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  if (on) {
+    const sure = await confirmDialog({
+      title: 'להפעיל מצב שמירה?',
+      message: 'המצלמה של המק תישאר דולקת (עם הנורית הירוקה) עד שתכבה. במק תופיע התראה, וכדאי שמי שבבית יידע.',
+      confirm: 'הפעלה',
+    });
+    if (!sure) {
+      e.target.checked = false;
+      return;
+    }
+  }
+  void saveGuard({ on });
+});
+for (const r of document.querySelectorAll('input[name="guard-mode"]')) r.addEventListener('change', () => void saveGuard({ mode: r.value }));
+$('#guard-clear').addEventListener('click', async () => {
+  if (!(await confirmDialog({ title: 'למחוק את כל התמונות של מצב שמירה?', confirm: 'מחיקה', danger: true }))) return;
+  try {
+    await api('/api/guard/pictures', { method: 'DELETE' });
+    for (const u of guardUrls.values()) URL.revokeObjectURL(u);
+    guardUrls.clear();
+  } catch (err) {
+    handleUnauthorized(err);
+  }
+  void renderGuard();
+});
+
+// ---- Siri / Shortcuts (in Settings)
+async function renderSiri() {
+  try {
+    const st = await (await api('/api/shortcut')).json();
+    $('#siri-state').textContent = st.active ? `יש מפתח פעיל${st.lastUsed ? ` · שימוש אחרון ${when(st.lastUsed)}` : ''}.` : '';
+    $('#siri-key').textContent = st.active ? 'מפתח חדש (מבטל את הקודם)' : 'יצירת מפתח לקיצור הדרך';
+  } catch (err) {
+    handleUnauthorized(err);
+  }
+}
+$('#siri-key').addEventListener('click', async () => {
+  if ($('#siri-key').textContent.startsWith('מפתח חדש') && !(await confirmDialog({ title: 'ליצור מפתח חדש?', message: 'קיצור הדרך עם המפתח הקודם יפסיק לעבוד.', confirm: 'יצירה' }))) return;
+  try {
+    const { token } = await (await api('/api/shortcut', { method: 'POST' })).json();
+    $('#siri-url').value = `${location.origin}/api/ask?format=text`;
+    $('#siri-auth').value = `Bearer ${token}`;
+    $('#siri-setup').hidden = false;
+    void renderSiri();
+  } catch (err) {
+    if (!handleUnauthorized(err)) notify(err.message);
+  }
+});
+for (const b of document.querySelectorAll('[data-copy]')) {
+  b.addEventListener('click', async () => {
+    const input = $(`#${b.dataset.copy}`);
+    try {
+      await navigator.clipboard.writeText(input.value);
+      b.textContent = 'הועתק';
+      setTimeout(() => (b.textContent = 'העתקה'), 1500);
+    } catch {
+      input.select();
+    }
+  });
+}
+$('#settings-btn').addEventListener('click', () => {
+  $('#siri-setup').hidden = true;
+  void renderSiri();
+});
+
+for (const b of document.querySelectorAll('.tabbar button')) b.addEventListener('click', () => showTab(b.dataset.tab));
+// Tasks change by themselves (an agent finishes, an answer comes in): refreshed while the tab is in front.
+setInterval(() => {
+  if (state.tab !== 'tasks' || $('#tabs-screen').hidden || document.visibilityState !== 'visible' || !store.token) return;
+  // Never under the user's fingers: a message being written to an agent stays as it is.
+  const typing = [...document.querySelectorAll('#tasks-body textarea')].some((t) => t.value.trim() || t === document.activeElement);
+  if (!typing) void renderTasks();
+}, 8000);
+$('#tasks-refresh').addEventListener('click', () => void renderTasks());
+for (const id of ['#chats-new', '#home-ask']) {
+  $(id).addEventListener('click', () => {
+    showChatScreen();
+    newConversation();
+  });
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshTab();
+});
+
 // ---------------- wiring ----------------
 $('#pair-code').addEventListener('input', (e) => {
   const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
@@ -2722,7 +3705,8 @@ for (const b of document.querySelectorAll('.suggestion[data-text]')) {
   });
 }
 $('#new-btn').addEventListener('click', newConversation);
-$('#menu-btn').addEventListener('click', openDrawer);
+$('#menu-btn').addEventListener('click', () => showTab('chats'));
+$('#more-btn').addEventListener('click', openDrawer);
 $('#drawer-close').addEventListener('click', closeDrawer);
 $('#drawer-backdrop').addEventListener('click', closeDrawer);
 $('#settings-btn').addEventListener('click', openSettings);
@@ -2828,10 +3812,12 @@ if ('serviceWorker' in navigator) {
   // A notification tapped while the app was open.
   navigator.serviceWorker.addEventListener('message', (e) => {
     const id = e.data?.type === 'open' ? conversationFromUrl(e.data.url) : null;
-    if (id && store.token) {
+    const tab = e.data?.type === 'open' ? tabFromUrl(e.data.url) : null;
+    if ((id || tab) && store.token) {
       closeDrawer();
       for (const sheet of document.querySelectorAll('.sheet')) sheet.hidden = true;
-      void openConversation(id);
+      if (id) void openConversation(id);
+      else showTab(tab);
     }
   });
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2852,8 +3838,10 @@ if ('serviceWorker' in navigator) {
 // Opened from a notification: start at its conversation.
 {
   const id = conversationFromUrl(location.href);
-  if (location.search) history.replaceState(null, '', '/');
-  if (id && store.token) store.conversationId = id;
+  const tab = tabFromUrl(location.href);
+  if (location.search || location.hash) history.replaceState(null, '', '/');
+  if (id && store.token) startConversation = id;
+  if (tab) state.tab = tab;
 }
 if (store.token) showChat();
 else showPair();

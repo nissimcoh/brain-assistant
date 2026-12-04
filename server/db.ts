@@ -485,6 +485,22 @@ export function openDb(path: string) {
           .all(conversationId) as unknown as ActionRow[]
       ).map(toAction);
     },
+    /** Every action waiting for approval, newest first (the Tasks screen). */
+    allPendingActions(limit = 20): Action[] {
+      return (
+        db
+          .prepare("SELECT * FROM actions WHERE status = 'pending' ORDER BY created_at DESC LIMIT ?")
+          .all(limit) as unknown as ActionRow[]
+      ).map(toAction);
+    },
+    /** Actions carried out since a time, newest first (the Tasks screen's "done today"). */
+    actionsDoneSince(since: number, limit = 20): Action[] {
+      return (
+        db
+          .prepare("SELECT * FROM actions WHERE status IN ('done', 'failed') AND decided_at >= ? ORDER BY decided_at DESC LIMIT ?")
+          .all(since, limit) as unknown as ActionRow[]
+      ).map(toAction);
+    },
     /** Moves a pending action to its next state. Returns false if it was no longer pending. */
     decideAction(id: string, status: ActionStatus, args?: Record<string, unknown>): boolean {
       const r = args

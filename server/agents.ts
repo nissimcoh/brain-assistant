@@ -331,6 +331,8 @@ export interface AgentsOptions {
   log?: (event: string, details: Record<string, unknown>) => void;
   /** Called when a request ends: done, failed, or stopped by the usage limit (with when it goes on). */
   onFinish?: (job: AgentJob, next?: number) => void;
+  /** Whether a request stopped by the usage limit goes on by itself when it resets (Routines). Default: yes. */
+  autoResume?: () => boolean;
 }
 
 export function createAgents(opts: AgentsOptions) {
@@ -342,6 +344,7 @@ export function createAgents(opts: AgentsOptions) {
     codex: opts.bins?.codex ?? join(home, '.local/bin/codex'),
   };
   const running = new Map<string, { kill(): void }>();
+  const parsed = new Map<string, { mtime: number; at: number; session: AgentSession | undefined }>();
 
   const available = (): Record<AgentKind, boolean> => ({ claude: existsSync(bins.claude), codex: existsSync(bins.codex) });
 
@@ -359,11 +362,19 @@ export function createAgents(opts: AgentsOptions) {
     const out: AgentSession[] = [];
     for (const f of files) {
       if (out.length >= limit) break;
+      // A conversation file is read again only when it changed (or, while it's working, every 20 seconds,
+      // since "working" ends by time alone). Home, Tasks and the routines ask often; the files are large.
+      const hit = parsed.get(f.path);
       let s: AgentSession | undefined;
-      try {
-        s = f.agent === 'claude' ? readClaude(f.path, now()) : readCodex(f.path, now());
-      } catch {
-        continue;
+      if (hit && hit.mtime === f.t && (hit.session?.state !== 'working' || now() - hit.at < 20_000)) s = hit.session;
+      else {
+        try {
+          s = f.agent === 'claude' ? readClaude(f.path, now()) : readCodex(f.path, now());
+        } catch {
+          continue;
+        }
+        parsed.set(f.path, { mtime: f.t, at: now(), session: s });
+        if (parsed.size > 200) parsed.delete(parsed.keys().next().value!);
       }
       if (!s) continue;
       if (want && !`${s.project} ${s.title}`.toLowerCase().replace(/[\s_-]/g, '').includes(want)) continue;
@@ -488,7 +499,7 @@ export function createAgents(opts: AgentsOptions) {
       saveJob(job);
       opts.log?.('agent.limited', { jobId: job.id, agent: job.agent, project: job.project });
       // The plan's limit: the same request goes on by itself when it resets.
-      const next = job.retries < MAX_RETRIES ? parseReset(problem, now()) + 60_000 : undefined;
+      const next = job.retries < MAX_RETRIES && (opts.autoResume?.() ?? true) ? parseReset(problem, now()) + 60_000 : undefined;
       if (next !== undefined) {
         saveJob({
           ...job,

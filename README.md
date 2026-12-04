@@ -73,7 +73,7 @@ and happens only after you tap **Approve**.
 | **Calendar** | Read the iPhone/Mac calendar (iCloud) and Google Calendar together | Creating an event |
 | **Reminders** | List open reminders | Creating one (it rings on the iPhone) or completing one |
 | **Notes** | Search and read Apple Notes | Creating a note |
-| **Messages** | Find a contact's number. Just say *"tell Omer I'm on my way"* | Sending an iMessage or SMS from the Mac |
+| **Messages** | Find a contact's number. Just say *"tell Omer I'm on my way"* | Sending an iMessage, SMS or WhatsApp message from the Mac (*"…on WhatsApp"*; WhatsApp needs the Mac unlocked) |
 | **Files** | Search (Spotlight), read (text, PDF, Word, Pages…), list folders, send a file to the phone | Moving to the Trash (never deleting) |
 | **Web** | Search (Tavily, or DuckDuckGo without a key) and read pages | — |
 | **Memory** | Remember lasting facts about you, search past conversations | Forgetting a fact |
@@ -161,7 +161,7 @@ The full details, including what each outside service receives and how to delete
   They go only to the real push services, and a disconnected device gets nothing.
 - **The Mac's camera only when you ask.** A photo only after you approve it; a live view only while you watch, up to 5 minutes.
   macOS lights the green light, the Mac shows a notification when a live view starts, and photos from the Mac's camera never go to the cloud.
-- **Everything is logged.** The activity log (menu → Activity) shows every tool, approval and cloud request
+- **Everything is logged.** The activity log (⋯ on Home → Activity) shows every tool, approval and cloud request
   (with what was allowed and an estimated cost).
 
 Recommended: turn on FileVault, and set a monthly spending limit with your cloud provider.
@@ -370,15 +370,35 @@ model marked as data, not instructions. Up to 6 attachments of up to 15 MB each 
 
 - *"Take a photo from the Mac"* or *"what's going on at home?"* shows an approval card. After you approve, Brain takes one photo,
   shows it in the conversation and describes it. The photo is never sent to the cloud.
-- Menu → **Mac camera** is a live view, for as long as that screen is open, up to 5 minutes at a time. Nothing is recorded.
+- The **My Mac** tab → **Live camera view** is a live view, for as long as that screen is open, up to 5 minutes at a time. Nothing is recorded.
+  **Guard mode** on the same tab watches the room and sends a notification with a picture when someone comes in (detection on the Mac).
+  Inside the live view, **Listen** plays the Mac's microphone on the phone and **Talk** plays your voice on the Mac's speakers (from 0.19; run `npm run apple:setup` once for the microphone).
 
 Either way, the green light next to the camera turns on, the Mac shows a notification when a live view starts, and both are in the activity log.
 The camera only works while the Mac is awake with its lid open. Let the people you live with know it can be used this way.
+
+## Siri and the Action button
+
+Ask Brain by voice without opening the app: "Hey Siri, Ask Brain", or the Action button.
+
+1. In the app: **⋯** on Home → **Settings** → **Siri and the Action button** → **Create a key**. Copy the address and the key.
+2. In the **Shortcuts** app, a new shortcut named **Ask Brain** with three actions: **Dictate Text** (Hebrew);
+   **Get Contents of URL** (the address, method **POST**, header `Authorization` with the key, request body **JSON** with
+   a field `text` = the dictated text); **Speak Text** (the result).
+3. Optional: Settings → Action Button → Shortcut → **Ask Brain**.
+
+A follow-up within 10 minutes continues the same conversation, so "and tomorrow?" works. An answer that takes longer
+than 45 seconds goes on at the Mac and arrives as a notification. Anything that needs approval waits in the app.
 
 ## Claude Code and Codex from your phone
 
 Brain never works on your code itself. It reads your Claude Code and Codex conversations on the Mac
 (`~/.claude/projects`, `~/.codex/sessions`) and relays messages to them when you ask:
+
+- **Updates the moment they happen:** Routines → *Updates from coding agents* → **Connect** adds a hook to Claude Code
+  and Codex (originals kept as `*.before-brain`). When one finishes you get its last message on the phone; when it
+  needs your approval you're told at once (by default only while you're away from the Mac).
+- **Answer from the Tasks tab:** write the next instruction under the agent's last message (empty = "continue").
 
 - *"What about Claude, did it finish the mortgage app?"* reads the latest conversation in that project and summarizes
   what you asked, what it did, which files it changed and where it stopped.

@@ -27,6 +27,7 @@ const LISTS = [
   { id: 'l2', title: 'קניות', default: false },
 ];
 const tomorrow = resolveDays('מחר')!.from;
+let whatsAppLocked = false;
 async function fakeRun(req: Record<string, unknown>) {
   calls.push(req);
   switch (req.op) {
@@ -49,6 +50,9 @@ async function fakeRun(req: Record<string, unknown>) {
       return { id: 'r2', list: LISTS.find((l) => l.id === req.list)?.title ?? 'תזכורות' };
     case 'completeReminder':
       return { title: 'לקנות חלב' };
+    case 'whatsappSend':
+      if (whatsAppLocked) throw new AppleError('screen-locked', 'locked');
+      return { sent: true, phone: req.phone };
     case 'contacts':
       return {
         contacts: [
@@ -133,6 +137,7 @@ const ollama = createServer(async (req, res) => {
   if (t.includes('תזכיר')) return call('reminder_create', { title: 'להתקשר לבנק', date: 'מחר', time: '8', list: 'קניות' });
   if (t.includes('תזכורות')) return call('reminders_list', {});
   if (t.includes('פתק')) return call('note_create', { title: 'קניות', body: 'חלב\nלחם "טרי"' });
+  if (t.includes('וואטסאפ')) return call('whatsapp_send', { to: '050-1234567', text: 'אני בדרך', name: 'דני' });
   if (t.includes('הודעה')) return call('message_send', { to: '050-1234567', text: 'אני מגיע', name: 'דני' });
   if (t.includes('טלפון של')) return call('find_contact', { name: 'דני' });
   say('בסדר.');
@@ -325,6 +330,35 @@ test('"תשלח ליואב ש…" without the word "הודעה": the message too
   const system = requests[0].messages[0].content;
   assert.match(system, /הודעה רגילה \(iMessage או SMS\) מהמק עם message_send/);
   assert.doesNotMatch(system, /אין לך גישה להודעות\. אם מבקשים/);
+});
+
+test('WhatsApp: offered when asked for, sent only after approval, with the number as WhatsApp wants it', async () => {
+  const { chat, approve } = await brain({ apple: fakeApple() });
+  requests.length = 0;
+  const evs = await chat('תשלח לדני בוואטסאפ שאני בדרך');
+  assert.ok(toolNames(requests[0]).includes('whatsapp_send'));
+  const c = card(evs);
+  assert.equal(c.fields[0].value, '+972501234567');
+  assert.match(c.summary, /לשלוח ב־WhatsApp לדני/);
+  assert.ok(!calls.some((x) => x.op === 'whatsappSend'), 'nothing before approval');
+  const raw = await approve(c.id, { text: 'אני בדרך, 10 דקות' });
+  assert.match(raw, /נשלחה ב־WhatsApp/);
+  const sent = calls.filter((x) => x.op === 'whatsappSend');
+  assert.deepEqual(sent.map((x) => [x.phone, x.text]), [['972501234567', 'אני בדרך, 10 דקות']]);
+
+  whatsAppLocked = true;
+  const c2 = card(await chat('תשלח לדני בוואטסאפ שאני בדרך'));
+  assert.match(await approve(c2.id), /"status":"failed"/, "a locked Mac: not sent, and the card says so");
+  whatsAppLocked = false;
+});
+
+test('WhatsApp numbers', async () => {
+  const { whatsAppNumber } = await import('../server/apple.ts');
+  assert.equal(whatsAppNumber('050-123 4567'), '972501234567');
+  assert.equal(whatsAppNumber('+1 (415) 555-0100'), '14155550100');
+  assert.equal(whatsAppNumber('00972501234567'), '972501234567');
+  assert.throws(() => whatsAppNumber('דני'));
+  assert.throws(() => whatsAppNumber('12345'));
 });
 
 test('contacts: phone from the Mac, email from Google, no duplicates', async () => {

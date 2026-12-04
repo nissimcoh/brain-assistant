@@ -33,10 +33,103 @@
       </div>
     </section>
 
+    <!-- Home, Tasks, Routines, Chats, My Mac -->
+    <section id="tabs-screen" class="screen" hidden>
+      <div class="tab-page" id="page-home" hidden>
+        <header class="page-head">
+          <div><p id="home-date" class="page-kicker"></p><h1 id="home-greeting">שלום</h1></div>
+          <button id="more-btn" class="icon-btn glass-btn" type="button" aria-label="עוד: זיכרון, הגדרות, יומן פעולות"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></button>
+        </header>
+        <div id="offline-home" class="banner page-banner" role="status" hidden>המק לא זמין כרגע. מוצגים הנתונים האחרונים.</div>
+        <button id="home-pending" class="pending-row card" type="button" hidden>
+          <span id="home-pending-count" class="pending-count"></span>
+          <span class="pending-text"><strong>מחכה לאישור שלך</strong><small id="home-pending-what"></small></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <section class="card">
+          <h2 class="card-title">היום</h2>
+          <ul id="home-events" class="today-list"></ul>
+          <ul id="home-reminders" class="today-list reminders"></ul>
+          <div id="home-mail" class="chips"></div>
+          <p id="home-today-note" class="hint"></p>
+        </section>
+        <section class="card" id="home-coins-card">
+          <h2 class="card-title">מטבעות · 24 שעות</h2>
+          <ul id="home-coins" class="coin-list"></ul>
+          <p id="home-coins-note" class="hint"></p>
+        </section>
+        <button id="home-ask" class="ask-bar card" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span>שאל את בריין…</span></button>
+      </div>
+
+      <div class="tab-page" id="page-tasks" hidden>
+        <header class="page-head"><h1>משימות</h1>
+          <button id="tasks-refresh" class="icon-btn glass-btn" type="button" aria-label="רענון"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button></header>
+        <div id="tasks-body" aria-live="polite"></div>
+      </div>
+
+      <div class="tab-page" id="page-routines" hidden>
+        <header class="page-head"><h1>רוטינות</h1></header>
+        <div id="routines-body"></div>
+      </div>
+
+      <div class="tab-page chats-page" id="page-chats" hidden>
+        <header class="page-head"><h1>צ'אטים</h1>
+          <button id="chats-new" class="icon-btn accent-btn" type="button" aria-label="שיחה חדשה"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button></header>
+            <div class="search-wrap">
+              <input id="search-input" type="search" placeholder="חיפוש בכל השיחות…" aria-label="חיפוש בשיחות" enterkeyhint="search" />
+            </div>
+            <ul id="conversation-list" class="conversation-list"></ul>
+      </div>
+
+      <div class="tab-page" id="page-mac" hidden>
+        <header class="page-head"><h1>המק שלי</h1>
+          <button class="icon-btn glass-btn" id="machine-refresh" type="button" aria-label="רענון"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button></header>
+        <button id="camera-btn" class="camera-card card" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg><strong>צפייה חיה במצלמה</strong><small>המצלמה של המק · עד 5 דקות</small></button>
+        <section class="card routine guard-card" id="guard-card" hidden>
+          <div class="routine-top">
+            <div class="routine-text">
+              <label for="guard-switch">מצב שמירה</label>
+              <p class="hint">המצלמה של המק משגיחה, ואם מישהו נכנס לחדר תקבל התראה עם תמונה. הזיהוי נעשה במק עצמו.</p>
+            </div>
+            <input type="checkbox" id="guard-switch" class="switch" role="switch" />
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="מתי להתריע">
+            <label><input type="radio" name="guard-mode" value="person" /><span>רק כשיש אדם</span></label>
+            <label><input type="radio" name="guard-mode" value="motion" /><span>כל תנועה</span></label>
+          </div>
+          <p id="guard-state" class="hint" role="status"></p>
+          <div id="guard-events" class="guard-events"></div>
+          <button type="button" id="guard-clear" class="secondary small danger-text" hidden>מחיקת התמונות</button>
+        </section>
+
+          <section class="machine-hero"><div class="machine-glyph" aria-hidden="true"><svg viewBox="0 0 80 58" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="10" y="6" width="60" height="41" rx="5"/><path d="M3 49h74l-5 4H8Z"/><path d="M19 29h10l5-10 7 18 5-10h14"/></svg></div>
+            <div><h3 id="machine-name">המק שלי</h3><span id="machine-time" class="hint"></span></div></section>
+          <p id="machine-state" role="status"></p>
+          <div id="machine-metrics" class="machine-metrics" hidden></div>
+          <div class="apps-head"><h3>אפליקציות פתוחות</h3></div>
+          <ul id="machine-apps" class="machine-apps"></ul>
+          <p id="quit-note" class="hint" role="status"></p>
+          <details id="keyboard-tools"><summary>בדיקת מקלדת</summary><p class="hint">התחל, הקש על שורת הכתיבה וסגור ב־✓ תוך שש שניות. כאן יופיעו רק זמנים ומידות מסך.</p>
+            <button type="button" class="secondary small" id="keyboard-record">התחל מדידה</button>
+            <pre dir="ltr" id="keyboard-log"></pre>
+            <button type="button" class="secondary small" id="keyboard-copy" hidden>העתק מדידה</button>
+          </details>
+        
+      </div>
+
+      <nav class="tabbar" aria-label="ניווט ראשי">
+        <button type="button" data-tab="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>בית</span></button>
+        <button type="button" data-tab="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg><span>משימות</span><i class="tab-badge" id="tasks-badge" hidden></i></button>
+        <button type="button" data-tab="routines"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>רוטינות</span></button>
+        <button type="button" data-tab="chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span>צ'אטים</span></button>
+        <button type="button" data-tab="mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg><span>המק שלי</span></button>
+      </nav>
+    </section>
+
     <!-- Chat -->
     <section id="chat-screen" class="screen" hidden>
       <header class="topbar">
-        <button id="menu-btn" class="icon-btn" aria-label="שיחות קודמות" title="שיחות קודמות"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M15 4v16"/></svg></button>
+        <button id="menu-btn" class="icon-btn" aria-label="חזרה לשיחות" title="חזרה"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
         <div class="title-wrap">
           <h1 id="chat-title">שיחה חדשה</h1>
           <button type="button" id="mac-status" class="mac-status" aria-label="פתיחת המק שלי" aria-live="polite">
@@ -86,18 +179,12 @@
 
     <!-- History drawer -->
     <aside id="drawer" class="drawer" hidden>
-      <div class="drawer-panel" role="dialog" aria-label="שיחות קודמות">
+      <div class="drawer-panel" role="dialog" aria-label="עוד">
         <div class="drawer-head">
-          <h2>שיחות</h2>
+          <h2>עוד</h2>
           <button id="drawer-close" class="icon-btn" aria-label="סגירה"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
-        <div class="search-wrap">
-          <input id="search-input" type="search" placeholder="חיפוש בכל השיחות…" aria-label="חיפוש בשיחות" enterkeyhint="search" />
-        </div>
-        <ul id="conversation-list" class="conversation-list"></ul>
         <div class="drawer-foot">
-          <button id="machine-btn" class="drawer-link" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M2 19h20"/></svg>המק שלי</button>
-          <button id="camera-btn" class="drawer-link" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h1.8l1.4-2h6.6l1.4 2h1.8A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z"/><circle cx="12" cy="13" r="3.6"/></svg><span>מצלמת המק</span></button>
           <button id="memory-btn" class="drawer-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 16l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7Z"/></svg><span>זיכרון</span></button>
           <button id="settings-btn" class="drawer-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>הגדרות</span></button>
           <button id="activity-btn" class="drawer-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>יומן פעולות</span></button>
@@ -107,25 +194,6 @@
       <div class="drawer-backdrop" id="drawer-backdrop"></div>
     </aside>
 
-    <aside id="machine-sheet" class="sheet" hidden>
-      <div class="sheet-panel machine-panel" role="dialog" aria-modal="true" aria-labelledby="machine-title">
-        <header class="sheet-head"><h2 id="machine-title">המק שלי</h2><button type="button" class="icon-btn sheet-close" aria-label="סגירה">×</button></header>
-        <div class="sheet-body">
-          <section class="machine-hero"><div class="machine-glyph" aria-hidden="true"><svg viewBox="0 0 80 58" fill="none" stroke="currentColor" stroke-width="2.6"><rect x="10" y="6" width="60" height="41" rx="5"/><path d="M3 49h74l-5 4H8Z"/><path d="M19 29h10l5-10 7 18 5-10h14"/></svg></div>
-            <div><h3 id="machine-name">המק שלי</h3><span id="machine-time" class="hint"></span></div></section>
-          <p id="machine-state" role="status"></p>
-          <div id="machine-metrics" class="machine-metrics" hidden></div>
-          <div class="apps-head"><h3>אפליקציות פתוחות</h3><button class="secondary small" id="machine-refresh" type="button">רענון</button></div>
-          <ul id="machine-apps" class="machine-apps"></ul>
-          <p id="quit-note" class="hint" role="status"></p>
-          <details id="keyboard-tools"><summary>בדיקת מקלדת</summary><p class="hint">התחל, הקש על שורת הכתיבה וסגור ב־✓ תוך שש שניות. כאן יופיעו רק זמנים ומידות מסך.</p>
-            <button type="button" class="secondary small" id="keyboard-record">התחל מדידה</button>
-            <pre dir="ltr" id="keyboard-log"></pre>
-            <button type="button" class="secondary small" id="keyboard-copy" hidden>העתק מדידה</button>
-          </details>
-        </div>
-      </div><div class="sheet-backdrop"></div>
-    </aside>
 
     <!-- Live view from the Mac's camera -->
     <aside id="camera-sheet" class="sheet" hidden>
@@ -134,13 +202,21 @@
         <div class="sheet-body">
           <div class="camera-view"><img id="camera-frame" alt="מה שהמצלמה של המק רואה עכשיו" hidden /><span id="camera-live" class="camera-live" hidden>חי</span></div>
           <p id="camera-state" class="hint" role="status"></p>
+          <div class="sound-row" id="camera-sound" hidden>
+            <button type="button" id="camera-listen" class="sound-btn" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg><span>שמע מהבית</span></button>
+            <button type="button" id="camera-talk" class="sound-btn" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg><span>דבר ברמקול</span></button>
+          </div>
+          <p id="camera-sound-note" class="hint" role="status"></p>
+          <details id="camera-diag" class="camera-diag"><summary>פרטים טכניים</summary><pre id="camera-diag-text" dir="rtl"></pre>
+            <button type="button" id="camera-beep" class="secondary small">בדיקת רמקול בטלפון</button></details>
           <div class="button-row">
             <button id="camera-start" class="secondary" type="button" hidden>להתחיל צפייה</button>
             <button id="camera-stop" class="secondary" type="button" hidden>עצירה</button>
           </div>
           <p class="hint">
             הצפייה פועלת רק כשהמסך הזה פתוח, ועד 5 דקות בכל פעם. במק נדלקת הנורית הירוקה ליד המצלמה ומופיעה התראה,
-            וכל צפייה נרשמת ביומן הפעולות. כדאי שמי שגר איתך יידע שהמצלמה של המק יכולה לשמש לזה.
+            וכששומעים, גם סמל המיקרופון הכתום. אפשר לשמוע ולדבר בו זמנית, עם ביטול הד כמו בשיחת טלפון. שום דבר לא מוקלט, וכל צפייה נרשמת ביומן הפעולות.
+            כדאי שמי שגר איתך יידע שהמצלמה והמיקרופון של המק יכולים לשמש לזה.
           </p>
         </div>
       </div><div class="sheet-backdrop"></div>
@@ -235,6 +311,26 @@
               ולאשר כל חלון ש־macOS מציג. מה שמחובר במק מחובר גם לאייפון (דרך iCloud).
             </p>
             <p class="hint">יצירת אירוע, תזכורת, פתק או שליחת הודעה רק אחרי שתאשר בכרטיס.</p>
+          </section>
+          <section class="setting" id="siri-setting">
+            <span class="setting-label">Siri וכפתור הפעולה</span>
+            <p class="hint">אומרים "היי Siri, שאל את בריין" (או לוחצים על כפתור הפעולה), שואלים בקול, ו־Siri מקריא את התשובה. עובד דרך קיצור דרך באפליקציית קיצורים.</p>
+            <p class="hint" id="siri-state"></p>
+            <button type="button" id="siri-key" class="secondary">יצירת מפתח לקיצור הדרך</button>
+            <div id="siri-setup" hidden>
+              <ol class="siri-steps">
+                <li>באפליקציית <b>קיצורים</b>: ＋ ← שם: <b>שאל את בריין</b>.</li>
+                <li>פעולה <b>הכתב טקסט</b> (Dictate Text), שפה: עברית.</li>
+                <li>פעולה <b>קבל תוכן של URL</b>: הכתובת למטה, שיטה <b>POST</b>, כותרת <code dir="ltr">Authorization</code> עם הערך למטה, גוף בקשה <b>JSON</b> עם שדה <code dir="ltr">text</code> = הטקסט המוכתב.</li>
+                <li>פעולה <b>הקרא טקסט</b> (Speak Text) על התוכן שהתקבל.</li>
+                <li>בהגדרות ← כפתור הפעולה ← קיצור דרך ← <b>שאל את בריין</b> (אם רוצים).</li>
+              </ol>
+              <label for="siri-url">כתובת</label>
+              <div class="copy-row"><input id="siri-url" dir="ltr" readonly /><button type="button" class="secondary small" data-copy="siri-url">העתקה</button></div>
+              <label for="siri-auth">Authorization</label>
+              <div class="copy-row"><input id="siri-auth" dir="ltr" readonly /><button type="button" class="secondary small" data-copy="siri-auth">העתקה</button></div>
+              <p class="hint">המפתח מוצג רק עכשיו. מי שמחזיק בו יכול לשאול את בריין, אז לא לשתף. מפתח חדש מבטל את הקודם, ואפשר לבטל אותו גם ברשימת המכשירים.</p>
+            </div>
           </section>
           <p id="settings-status" class="hint" role="status"></p>
         </div>

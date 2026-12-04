@@ -46,7 +46,7 @@ export const INTENTS: Record<PersonalGroup, RegExp> = {
   // "תשלח ליואב ש…", "תכתוב לו", "תגיד לאמא ש…": writing to someone, even without the word "הודעה".
   // Not "תכתוב לי" / "תשלח לנו" (that's for the user). Mail requests also bring this group (harmless).
   messages:
-    /הודע|\bsms\b|סמס|i\s*-?m[ae]ss?age|איי?מסג|מסרון|\btext (?:him|her|them)\b|(?:^|[\s,.])(?:ת?שלחי?|ת?כתוב|תכתבי|כתבי|תודיע|תגידי?|תעדכן)\s+ל(?!(?:י|נו)(?:[\s.,!?]|$))[א-תa-z]/i,
+    /הודע|וו?א?טס\s?א?פ|וו?א?צ\s?א?פ|whats\s?app|\bsms\b|סמס|i\s*-?m[ae]ss?age|איי?מסג|מסרון|\btext (?:him|her|them)\b|(?:^|[\s,.])(?:ת?שלחי?|ת?כתוב|תכתבי|כתבי|תודיע|תגידי?|תעדכן)\s+ל(?!(?:י|נו)(?:[\s.,!?]|$))[א-תa-z]/i,
   agents: /קלוד|claude|קודקס|codex|סוכן הקוד|סוכני הקוד|הסוכן/i,
   camera: /מצלמ|תצלם|צלם לי|לצלם|תמונה מה?מק|camera|webcam|מה קורה בבית|מה רואים בבית/i,
 };

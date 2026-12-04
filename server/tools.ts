@@ -4,7 +4,7 @@ import type { ToolSpec } from './ollama.ts';
 import type { Attachment, Memory, SearchHit } from './db.ts';
 import { FileAccessError, type Files, formatSize } from './files.ts';
 import { addDays, type Google, GoogleError, heDay, israelInstant, matchAccount, resolveDays, TZ, validTime } from './google.ts';
-import { type Apple, AppleError, normalizeRecipient } from './apple.ts';
+import { type Apple, AppleError, normalizeRecipient, whatsAppNumber } from './apple.ts';
 import { type Web, WebError } from './web.ts';
 import { AGENT_NAMES, type AgentKind, type Agents, type AgentSession, STATE_NAMES } from './agents.ts';
 
@@ -1026,7 +1026,7 @@ const calendarCreate: Tool = {
       return `האירוע נקבע ביומן${made.account ? ` (${made.account})` : ''}: ${args.title}, ${heDay(args.date)}${args.start ? ` ${args.start}` : ''}${made.guests.length ? `. נשלחה הזמנה אל ${made.guests.join(', ')}` : ''}.`;
     }
     if (args.guests) throw new ToolInputError('הזמנת מוזמנים אפשרית רק ביומן Google.');
-    const cal = ctx.apple.known().calendars.find((c) => c.title === target && c.writable);
+    const cal = ctx.apple?.known().calendars.find((c) => c.title === target && c.writable);
     const made = await appleOp(ctx, (a) =>
       a.createEvent({
         title: args.title, date: args.date, start: args.start, end: args.start ? endOf(args.start, args.end) : undefined,
@@ -1219,7 +1219,7 @@ const messageSend: Tool = {
   group: 'messages',
   label: 'שליחת הודעה',
   description:
-    'Send an iMessage (or SMS through the iPhone) from the Mac (the user approves first). `to` is a phone number or iMessage email; use find_contact first for a named person. Not WhatsApp.',
+    'Send an iMessage (or SMS through the iPhone) from the Mac (the user approves first). `to` is a phone number or iMessage email; use find_contact first for a named person. For WhatsApp use whatsapp_send.',
   params: {
     to: { type: 'string', description: 'Phone number, e.g. 050-1234567, or iMessage email', maxLength: 100 },
     text: { type: 'string', description: "The message, in the user's voice", maxLength: 5000 },
@@ -1246,6 +1246,41 @@ const messageSend: Tool = {
   async run(args, ctx) {
     const sent = await appleOp(ctx, (a) => a.sendMessage(args.to, args.text));
     return `ההודעה נשלחה ב־${sent.via} אל ${sent.to}${args.name ? ` (${args.name})` : ''}. אם המספר לא משתמש ב־iMessage, כדאי לבדוק באפליקציית ההודעות שהיא נמסרה.`;
+  },
+};
+
+const whatsappSend: Tool = {
+  name: 'whatsapp_send',
+  group: 'messages',
+  label: 'הודעת WhatsApp',
+  description:
+    'Send a WhatsApp message through the WhatsApp app on the Mac (the user approves first). Use when the user says WhatsApp / וואטסאפ. `to` is a phone number; use find_contact first for a named person. Sending only: Brain cannot read WhatsApp.',
+  params: {
+    to: { type: 'string', description: 'Phone number, e.g. 050-1234567 or +972501234567', maxLength: 100 },
+    text: { type: 'string', description: "The message, in the user's voice", maxLength: 5000 },
+    name: { type: 'string', description: "The person's name, to show the user (optional)", maxLength: 100 },
+  },
+  required: ['to', 'text'],
+  requiresApproval: true,
+  fields: [
+    { key: 'to', label: 'אל' },
+    { key: 'text', label: 'תוכן', multiline: true },
+  ],
+  prepare(raw) {
+    const a = { ...raw };
+    try {
+      a.to = `+${whatsAppNumber(a.to)}`;
+    } catch (err) {
+      if (err instanceof AppleError) throw new ToolInputError(err.userMessage);
+      throw err;
+    }
+    return a;
+  },
+  summarize: (a) => `לשלוח ב־WhatsApp${a.name ? ` ל${a.name}` : ''} (${a.to})`,
+  chip: (a) => `🟢 WhatsApp ל${a.name || a.to}`,
+  async run(args, ctx) {
+    await appleOp(ctx, (a) => a.whatsAppSend(args.to, args.text));
+    return `ההודעה נשלחה ב־WhatsApp אל ${args.to}${args.name ? ` (${args.name})` : ''}, מהאפליקציה במק. אם המספר לא ב־WhatsApp, האפליקציה תציג הודעה במק ושום דבר לא יישלח.`;
   },
 };
 
@@ -1387,6 +1422,7 @@ export const PERSONAL_TOOLS: Tool[] = [
   remindersList, reminderCreate, reminderDone,
   notesSearch, noteRead, noteCreate,
   messageSend,
+  whatsappSend,
   agentSessions, agentSession, agentSend,
   macCameraPhoto,
 ];

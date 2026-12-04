@@ -4,8 +4,8 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
-import { stat, writeFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../server/config.ts';
@@ -120,21 +120,30 @@ const fakeCloud: typeof fetch = async (_url, init) => {
 
 // A fake Brain Helper: the camera writes a JPEG, and live view writes frames until told to stop.
 const appleCalls: string[] = [];
+const heard: number[] = [];
 let cameraAllowed = true;
 const fakeApple = {
   has: async (k: string) => k === 'camera' && cameraAllowed,
-  status: async () => ({ installed: true, calendar: 'none', reminders: 'none', contacts: 'none', camera: cameraAllowed ? 'full' : 'denied', calendars: [], lists: [] }),
+  status: async () => ({ installed: true, calendar: 'none', reminders: 'none', contacts: 'none', camera: cameraAllowed ? 'full' : 'denied', microphone: 'full', calendars: [], lists: [] }),
   known: () => ({ installed: true }),
   installed: () => true,
   cameraPhoto: async (output: string) => {
     appleCalls.push('photo');
     await writeFile(output, JPEG);
   },
-  cameraLive: async (dir: string) => {
-    appleCalls.push('live');
+  cameraLive: async (dir: string, _s: number, _f: number, sound: { listen?: boolean; talk?: boolean } = {}) => {
+    appleCalls.push(sound.listen || sound.talk ? `live:${sound.listen ? 'listen' : ''}:${sound.talk ? 'talk' : ''}` : 'live');
     let n = 0;
     while (!existsSync(join(dir, 'stop')) && n < 400) {
       await writeFile(join(dir, 'frame.jpg'), Buffer.concat([JPEG, Buffer.from(`frame ${n++}`)]));
+      // The microphone: 40 ms of a known sound each time; the speakers: what the phone sent, in order.
+      if (sound.listen) await appendFile(join(dir, 'audio.pcm'), Buffer.alloc(1280, 7));
+      if (sound.talk && existsSync(join(dir, 'talk'))) {
+        for (const f of readdirSync(join(dir, 'talk')).filter((x) => x.endsWith('.pcm')).sort()) {
+          heard.push(readFileSync(join(dir, 'talk', f)).length);
+          rmSync(join(dir, 'talk', f));
+        }
+      }
       await new Promise((r) => setTimeout(r, 40));
     }
     return { frames: n, seconds: 1 };
@@ -313,6 +322,58 @@ test('live view: frames while the phone watches; stopping it stops the camera, a
   assert.ok(execCalls.some((c) => c[0] === 'osascript' && c.at(-1)!.includes('צפייה חיה במצלמה של המק מ־אייפון')), 'the Mac shows who is watching');
   const kinds = (db.raw.prepare("SELECT kind FROM audit WHERE kind LIKE 'camera.live%' ORDER BY id").all() as { kind: string }[]).map((r) => r.kind);
   assert.deepEqual(kinds.slice(-2), ['camera.live.started', 'camera.live.stopped']);
+});
+
+test('live view with sound: the microphone of the Mac comes with the picture, and what the phone says reaches the speakers', async () => {
+  appleCalls.length = 0;
+  heard.length = 0;
+  const info = (await (await fetch(`${base}/api/camera`, { headers: H })).json()) as { microphone: boolean; speaker: boolean };
+  assert.deepEqual([info.microphone, info.speaker], [true, true]);
+  const noView = await fetch(`${base}/api/camera/talk`, { method: 'POST', headers: { ...H, 'content-type': 'application/octet-stream' }, body: new Uint8Array(320) });
+  assert.equal(noView.status, 409, 'nothing to talk into without an open view');
+
+  const controller = new AbortController();
+  const res = await fetch(`${base}/api/camera/live?v=2&listen=1&talk=1`, { headers: H, signal: controller.signal });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  let buf = Buffer.alloc(0);
+  const kinds = new Set<number>();
+  let sound = 0;
+  while (kinds.size < 2 || sound < 3000) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf = Buffer.concat([buf, Buffer.from(value)]);
+    while (buf.length >= 5 && buf.length >= 5 + buf.readUInt32BE(1)) {
+      const kind = buf[0];
+      const body = buf.subarray(5, 5 + buf.readUInt32BE(1));
+      if (kind === 1) assert.deepEqual(body.subarray(0, 3), Buffer.from([0xff, 0xd8, 0xff]));
+      if (kind === 2) {
+        assert.equal(body.length % 2, 0);
+        assert.equal(body[0], 7);
+        sound += body.length;
+      }
+      kinds.add(kind);
+      buf = buf.subarray(5 + buf.readUInt32BE(1));
+    }
+  }
+  assert.deepEqual([...kinds].sort(), [1, 2]);
+  assert.deepEqual(appleCalls, ['live:listen:talk']);
+
+  for (const size of [8000, 4000]) {
+    const r = await fetch(`${base}/api/camera/talk`, { method: 'POST', headers: { ...H, 'content-type': 'application/octet-stream' }, body: new Uint8Array(size) });
+    assert.equal(r.status, 200);
+  }
+  const odd = await fetch(`${base}/api/camera/talk`, { method: 'POST', headers: { ...H, 'content-type': 'application/octet-stream' }, body: new Uint8Array(3) });
+  assert.equal(odd.status, 400);
+  for (let i = 0; i < 50 && heard.length < 2; i++) await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(heard, [8000, 4000], 'played in the order sent');
+
+  controller.abort();
+  for (let i = 0; i < 50 && readdirSync(join(dataDir, 'camera-live')).length; i++) await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(readdirSync(join(dataDir, 'camera-live')), [], 'nothing is kept');
+  const rows = db.raw.prepare("SELECT kind, detail FROM audit WHERE kind LIKE 'camera.%' ORDER BY id DESC LIMIT 3").all() as { kind: string; detail: string }[];
+  assert.deepEqual(rows.map((r) => r.kind).reverse(), ['camera.live.started', 'camera.talk', 'camera.live.stopped']);
+  assert.equal(JSON.parse(rows[0].detail).talked, true);
 });
 
 test('live view without camera permission: a clear answer, nothing started', async () => {

@@ -618,7 +618,24 @@ export function createGoogle(o: GoogleOptions) {
   }
 
   // ---- mail
-  async function searchMail(query: string, max = 10, account?: string) {
+  /**
+   * Unread mail in each account's main inbox from the last week (Home and the morning summary).
+   * Counted up to 50: more shows as "50+".
+   */
+  async function unreadCounts(): Promise<{ label: string; email: string; unread: number; more: boolean }[]> {
+    const list = await connected();
+    const { items } = await everyAccount(list, async (acc) => {
+      const found = await api<{ messages?: unknown[]; nextPageToken?: string }>(
+        acc,
+        `${ep.gmail}/messages?${new URLSearchParams({ q: 'is:unread in:inbox category:primary newer_than:7d', maxResults: '50' })}`,
+      );
+      return [{ label: acc.label, email: acc.email ?? '', unread: found.messages?.length ?? 0, more: Boolean(found.nextPageToken) }];
+    });
+    return items;
+  }
+
+  /** `skip`: messages already known (their id as returned here), not fetched again (the mail alert asks every few minutes). */
+  async function searchMail(query: string, max = 10, account?: string, skip?: (id: string) => boolean) {
     const list = await readFrom(account);
     const { items, problems } = await everyAccount(list, async (acc) => {
       const found = await api<{ messages?: { id: string; threadId: string }[] }>(
@@ -626,7 +643,7 @@ export function createGoogle(o: GoogleOptions) {
         `${ep.gmail}/messages?${new URLSearchParams({ q: query, maxResults: String(Math.min(max, 20)) })}`,
       );
       return Promise.all(
-        (found.messages ?? []).map(async ({ id }): Promise<MailSummary> => {
+        (found.messages ?? []).filter(({ id }) => !skip?.(`${acc.key}:${id}`)).map(async ({ id }): Promise<MailSummary> => {
           const m = await api<{ id: string; threadId: string; snippet?: string; labelIds?: string[]; internalDate?: string; payload?: Part }>(
             acc,
             `${ep.gmail}/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
@@ -952,7 +969,7 @@ export function createGoogle(o: GoogleOptions) {
 
   return {
     status, available, disconnect, saveAccount, profileEmail, knownAccounts, cardAccount,
-    searchMail, readMail, mailAttachment, sendMail, markRead, findContacts, listEvents, createEvent,
+    searchMail, unreadCounts, readMail, mailAttachment, sendMail, markRead, findContacts, listEvents, createEvent,
     endpoints: ep, now,
   };
 }

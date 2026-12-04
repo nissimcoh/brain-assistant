@@ -25,6 +25,8 @@ export const PERMISSION_NAMES: Record<string, string> = {
   notes: 'פתקים',
   messages: 'הודעות (iMessage / SMS)',
   camera: 'מצלמה',
+  microphone: 'מיקרופון (שמע בצפייה חיה)',
+  accessibility: 'נגישות (שליחה ב־WhatsApp)',
 };
 
 const PRIVACY = 'הגדרות מערכת ← פרטיות ואבטחה';
@@ -38,6 +40,8 @@ export function permissionHelp(key: string, state: string): string {
     notes: `${PRIVACY} ← אוטומציה ← Brain Helper ← להדליק את Notes`,
     messages: `${PRIVACY} ← אוטומציה ← Brain Helper ← להדליק את Messages`,
     camera: `${PRIVACY} ← מצלמה ← להדליק את Brain Helper`,
+    microphone: `${PRIVACY} ← מיקרופון ← להדליק את Brain Helper`,
+    accessibility: `${PRIVACY} ← נגישות ← להדליק את Brain Helper (אם הוא כבר ברשימה: לכבות ולהדליק)`,
   };
   if (state.startsWith('error') && key === 'messages') return `אפליקציית Messages במק לא מוכנה (מחוברת ל־Apple ID?): ${state}`;
   if (state.startsWith('error')) return state;
@@ -68,6 +72,11 @@ function errorFor(code: string, message: string): AppleError {
     'camera-denied': `אין לבריין גישה למצלמה של המק. במק: npm run apple:setup, או ${PRIVACY} ← מצלמה ← Brain Helper.`,
     'camera-unavailable': 'המצלמה של המק לא זמינה. אולי המכסה סגור או שהמק ישן.',
     'camera-busy': 'המצלמה של המק תפוסה כרגע (אולי שיחת וידאו פתוחה במק).',
+    'whatsapp-missing': 'WhatsApp לא מותקן במק. מתקינים מ־App Store, מתחברים פעם אחת עם הטלפון, ואז אפשר לשלוח.',
+    'accessibility-denied': `כדי לשלוח ב־WhatsApp, Brain Helper צריך הרשאת נגישות: ${PRIVACY} ← נגישות ← Brain Helper. או במק: npm run apple:setup.`,
+    'screen-locked': 'המק נעול, ו־WhatsApp לא מקבל הקשות כשהמסך נעול. ההודעה לא נשלחה. אפשר לשלוח כשהמק פתוח, או ב־iMessage עכשיו.',
+    'whatsapp-open': 'WhatsApp במק לא נפתח. ההודעה לא נשלחה.',
+    'whatsapp-front': 'WhatsApp לא עלה לחזית במק (אולי חלון אחר חסם). ההודעה לא נשלחה. כדאי לבדוק ב־WhatsApp שלא נשארה טיוטה.',
   };
   return new AppleError(code, known[code] ?? `שגיאה מ־Apple: ${message}`);
 }
@@ -156,6 +165,17 @@ export function normalizeRecipient(raw: string): string {
   return digits;
 }
 
+/** A number as WhatsApp wants it: digits only, with the country code (050-1234567 → 972501234567). */
+export function whatsAppNumber(raw: string): string {
+  let d = raw.trim().replace(/[\s\-().]/g, '');
+  if (!/^\+?\d{7,16}$/.test(d)) throw new AppleError('bad-recipient', `"${raw}" זה לא מספר טלפון. צריך מספר, למשל 050-1234567.`);
+  if (d.startsWith('+')) d = d.slice(1);
+  else if (d.startsWith('00')) d = d.slice(2);
+  else if (d.startsWith('0')) d = `972${d.slice(1)}`;
+  if (d.length < 10 || d.length > 15) throw new AppleError('bad-recipient', `"${raw}" לא נראה כמו מספר WhatsApp.`);
+  return d;
+}
+
 // ------------------------------------------------------------------ the client
 
 export interface AppleCalendar {
@@ -177,6 +197,11 @@ export interface AppleStatus {
   contacts: string;
   /** The Mac's camera: "full" once allowed (older helpers don't report it). */
   camera?: string;
+  /** The Mac's microphone, for sound in the live view (older helpers don't report it). */
+  microphone?: string;
+  /** Accessibility, for pressing Return in WhatsApp; and whether WhatsApp is installed. */
+  accessibility?: string;
+  whatsapp?: string;
   calendars: AppleCalendar[];
   lists: AppleList[];
 }
@@ -273,9 +298,9 @@ export function createApple(o: AppleOptions) {
   /** Last known status (sync, for approval cards). */
   const known = () => cached;
   /** Can Brain use this, as far as we know? Notes and Messages are only known when used. */
-  async function has(kind: 'calendar' | 'reminders' | 'contacts' | 'notes' | 'messages' | 'camera'): Promise<boolean> {
+  async function has(kind: 'calendar' | 'reminders' | 'contacts' | 'notes' | 'messages' | 'camera' | 'microphone' | 'accessibility'): Promise<boolean> {
     if (kind === 'notes' || kind === 'messages') return installed();
-    return (await status())[kind] === 'full';
+    return (await status(kind === 'accessibility'))[kind] === 'full';
   }
 
   // ---- camera (the green light next to it is on while it's used)
@@ -287,8 +312,14 @@ export function createApple(o: AppleOptions) {
    * Live view: the helper keeps the newest frame in `dir`/frame.jpg until `dir`/stop appears, `dir`/alive
    * goes stale, or `maxSeconds` pass. Resolves when it has stopped.
    */
-  async function cameraLive(dir: string, maxSeconds: number, fps = 5): Promise<{ frames: number; seconds: number }> {
-    return call('cameraLive', { dir, maxSeconds, fps }, (maxSeconds + 40) * 1000);
+  /** Live view into `dir`. With sound: listen (the Mac's microphone to the phone), talk (the phone to the Mac's speakers). */
+  async function cameraLive(dir: string, maxSeconds: number, fps = 5, sound: { listen?: boolean; talk?: boolean } = {}): Promise<{ frames: number; seconds: number; audio?: string }> {
+    return call('cameraLive', { dir, maxSeconds, fps, listen: Boolean(sound.listen), talk: Boolean(sound.talk) }, (maxSeconds + 40) * 1000);
+  }
+
+  /** Guard mode into `dir` until stopped or `maxSeconds` (Brain starts it again). */
+  async function cameraGuard(dir: string, opts: { mode: 'person' | 'motion'; maxSeconds: number }) {
+    return call<{ events: number; seconds: number }>('cameraGuard', { dir, mode: opts.mode, maxSeconds: opts.maxSeconds }, (opts.maxSeconds + 60) * 1000);
   }
 
   // ---- calendar
@@ -340,6 +371,14 @@ export function createApple(o: AppleOptions) {
   }
   const createNote = (title: string, body: string) => script(noteCreateScript(title, body));
 
+  /** WhatsApp, through the WhatsApp app on this Mac (send only). `to` in any common form; Israel by default. */
+  async function whatsAppSend(to: string, text: string) {
+    const phone = whatsAppNumber(to);
+    // Opening the chat, waiting for it, pressing Return: up to ~30 seconds when WhatsApp starts cold.
+    await call('whatsappSend', { phone, text }, 45_000);
+    return { phone };
+  }
+
   async function sendMessage(to: string, text: string) {
     const target = normalizeRecipient(to);
     try {
@@ -358,8 +397,8 @@ export function createApple(o: AppleOptions) {
   return {
     installed, status, known, has,
     events, createEvent, reminders, createReminder, completeReminder, contacts,
-    searchNotes, readNote, createNote, sendMessage,
-    cameraPhoto, cameraLive,
+    searchNotes, readNote, createNote, sendMessage, whatsAppSend,
+    cameraPhoto, cameraLive, cameraGuard,
   };
 }
 

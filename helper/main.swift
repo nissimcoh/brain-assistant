@@ -5,15 +5,18 @@
 // Asking for the permissions (once, at the Mac):  --authorize --response <out.json>
 //
 // Built on the Mac by scripts/apple-setup.ts (swiftc, ad-hoc signed). No network, no files besides
-// the request and response it is given (and, for the camera, the photo or the live-view folder it is given).
+// the request and response it is given (and, for the camera, the photo, the live-view or the guard-mode folder it is given,
+// where live sound goes in and out). WhatsApp: it opens a chat with the text and presses Return (Accessibility).
 
 import AppKit
+import ApplicationServices
 import AVFoundation
 import Contacts
 import CoreImage
 import EventKit
 import Foundation
 import ImageIO
+import Vision
 
 let israel = TimeZone(identifier: "Asia/Jerusalem") ?? TimeZone.current
 
@@ -345,6 +348,149 @@ func requestCamera() -> Bool {
     return granted.value
 }
 
+// ------------------------------------------------------------------ microphone and speakers (live view)
+// macOS shows the orange microphone indicator whenever the microphone is in use. Nothing here can turn that off.
+
+func micStatus() -> String {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized: return "full"
+    case .denied: return "denied"
+    case .restricted: return "restricted"
+    case .notDetermined: return "notDetermined"
+    @unknown default: return "unknown"
+    }
+}
+
+func requestMic() -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    let granted = Box(false)
+    AVCaptureDevice.requestAccess(for: .audio) { ok in
+        granted.value = ok
+        done.signal()
+    }
+    done.wait()
+    return granted.value
+}
+
+/// Sound for the live view. Listening: the Mac's microphone is appended to <dir>/audio.pcm.
+/// Talking: what the phone says arrives as <dir>/talk/*.pcm and plays on the Mac's speakers.
+/// Both are 16 kHz, mono, 16-bit little-endian. Nothing is kept: the folder is deleted when the view ends.
+final class LiveAudio {
+    let engine = AVAudioEngine()
+    let player = AVAudioPlayerNode()
+    let pcm16 = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+    let float16k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+    let talkDir: String
+    var out: FileHandle?
+    var converter: AVAudioConverter?
+    let listening: Bool
+    // Measurements for the app's "technical details": where sound stops, if it does.
+    let micBytes = Box(0)
+    let firstMic = Box<Date?>(nil)
+    let talkPlayed = Box(0)
+    let talkBytes = Box(0)
+    /** The loudest sample since the last measurement, 0–1: zero means macOS is giving silence. */
+    let peak = Box(Float(0))
+    var inputName = ""
+    var echoCancelling = false
+
+    init(dir: String, listen: Bool, cancelEcho: Bool) throws {
+        listening = listen
+        talkDir = (dir as NSString).appendingPathComponent("talk")
+        // Listening and talking at once: Apple's voice processing removes what this engine plays (the phone's voice)
+        // from what the microphone hears, like a phone call. Set before anything reads the input's format.
+        if listen && cancelEcho {
+            do {
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+                // Other sound on the Mac (music, a video) stays at its volume.
+                engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+                echoCancelling = true
+            } catch {
+                echoCancelling = false
+            }
+        }
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: float16k)
+        if listen {
+            let path = (dir as NSString).appendingPathComponent("audio.pcm")
+            FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+            out = FileHandle(forWritingAtPath: path)
+            let input = engine.inputNode
+            let inFormat = input.outputFormat(forBus: 0)
+            inputName = AVCaptureDevice.default(for: .audio)?.localizedName ?? ""
+            guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
+                throw Failure(code: "mic-unavailable", message: "no microphone")
+            }
+            converter = AVAudioConverter(from: inFormat, to: pcm16)
+            // With voice processing the input can have several channels: the first one is the processed voice.
+            if inFormat.channelCount > 1 { converter?.channelMap = [0] }
+            input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buffer, _ in
+                self?.write(buffer)
+            }
+        }
+        engine.prepare()
+        try engine.start()
+        player.play()
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) {
+        guard let converter = converter, let out = out else { return }
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate + 32)
+        guard let converted = AVAudioPCMBuffer(pcmFormat: pcm16, frameCapacity: capacity) else { return }
+        let given = Box(false)
+        var error: NSError?
+        _ = converter.convert(to: converted, error: &error) { _, status in
+            if given.value {
+                status.pointee = .noDataNow
+                return nil
+            }
+            given.value = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, converted.frameLength > 0, let channels = converted.int16ChannelData else { return }
+        out.write(Data(bytes: channels[0], count: Int(converted.frameLength) * 2))
+        if firstMic.value == nil { firstMic.value = Date() }
+        if let raw = buffer.floatChannelData?[0] {
+            var p: Float = 0
+            for i in 0..<Int(buffer.frameLength) { p = max(p, abs(raw[i])) }
+            peak.value = max(peak.value, p)
+        }
+        micBytes.value += Int(converted.frameLength) * 2
+    }
+
+    /// Plays what the phone sent since the last call. Each file is removed once read.
+    func playTalk() {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: talkDir) else { return }
+        for name in names.filter({ $0.hasSuffix(".pcm") }).sorted() {
+            let path = (talkDir as NSString).appendingPathComponent(name)
+            guard let data = fm.contents(atPath: path) else { continue }
+            _ = try? fm.removeItem(atPath: path)
+            let frames = data.count / 2
+            guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: float16k, frameCapacity: AVAudioFrameCount(frames)),
+                  let dst = buf.floatChannelData?[0] else { continue }
+            buf.frameLength = AVAudioFrameCount(frames)
+            data.withUnsafeBytes { raw in
+                let src = raw.bindMemory(to: Int16.self)
+                for i in 0..<frames { dst[i] = Float(Int16(littleEndian: src[i])) / 32768 }
+            }
+            player.scheduleBuffer(buf, completionHandler: nil)
+            talkPlayed.value += 1
+            talkBytes.value += data.count
+        }
+    }
+
+    func stop() {
+        if listening { engine.inputNode.removeTap(onBus: 0) }
+        player.stop()
+        engine.stop()
+        try? out?.close()
+        out = nil
+    }
+}
+
 /// Frames from the built-in camera, as JPEG. The handler returns false to stop receiving them.
 final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
@@ -353,10 +499,17 @@ final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     let quality: Double
     let maxWidth: Double
     let handler: Box<((Data) -> Bool)?>
+    /// Asked first, for every frame: false skips it before any work (the camera sends ~30 a second).
+    let gate: (() -> Bool)?
+    /// Looks at the picture before it becomes a JPEG: false drops it (guard mode keeps only frames that matter).
+    let inspect: ((CIImage) -> Bool)?
 
-    init(quality: Double, maxWidth: Double, handler: @escaping (Data) -> Bool) {
+    init(quality: Double, maxWidth: Double, gate: (() -> Bool)? = nil, inspect: ((CIImage) -> Bool)? = nil,
+         handler: @escaping (Data) -> Bool) {
         self.quality = quality
         self.maxWidth = maxWidth
+        self.gate = gate
+        self.inspect = inspect
         self.handler = Box(handler)
         super.init()
     }
@@ -403,7 +556,9 @@ final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let take = handler.value, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if let gate = gate, !gate() { return }
         var image = CIImage(cvPixelBuffer: pixels)
+        if let inspect = inspect, !inspect(image) { return }
         let scale = min(1.0, maxWidth / Double(image.extent.width))
         if scale < 1.0 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
@@ -455,9 +610,13 @@ func cameraLive(_ req: [String: Any]) throws -> Any {
     let alive = (dir as NSString).appendingPathComponent("alive")
     let lastWrite = Box(Date.distantPast)
     let count = Box(0)
-    let grabber = FrameGrabber(quality: 0.6, maxWidth: 960) { jpeg in
-        if Date().timeIntervalSince(lastWrite.value) < 1.0 / fps { return true }
+    let begun = Date()
+    let gate: () -> Bool = {
+        if Date().timeIntervalSince(lastWrite.value) < 1.0 / fps { return false }
         lastWrite.value = Date()
+        return true
+    }
+    let grabber = FrameGrabber(quality: 0.6, maxWidth: 960, gate: gate) { jpeg in
         if fm.createFile(atPath: partial, contents: jpeg, attributes: [.posixPermissions: 0o600]) {
             _ = try? fm.removeItem(atPath: frame)
             _ = try? fm.moveItem(atPath: partial, toPath: frame)
@@ -465,21 +624,251 @@ func cameraLive(_ req: [String: Any]) throws -> Any {
         }
         return true
     }
+    // Sound first, then the camera: the phone can talk as soon as the view opens.
+    let wantListen = (req["listen"] as? Bool) ?? false
+    let wantTalk = (req["talk"] as? Bool) ?? false
+    var audio: LiveAudio? = nil
+    var audioState = "off"
+    if wantListen || wantTalk {
+        let canListen = wantListen && micStatus() == "full"
+        do {
+            audio = try LiveAudio(dir: dir, listen: canListen, cancelEcho: wantTalk)
+            audioState = wantListen && !canListen ? "mic-denied" : "on"
+        } catch {
+            audioState = "error: \(error.localizedDescription)"
+        }
+    }
+    let audioReadyMs = Int(Date().timeIntervalSince(begun) * 1000)
+    FileManager.default.createFile(atPath: (dir as NSString).appendingPathComponent("audio-state"), contents: Data(audioState.utf8),
+                                   attributes: [.posixPermissions: 0o600])
     try grabber.start()
+    let cameraReadyMs = Int(Date().timeIntervalSince(begun) * 1000)
+    let statsFile = (dir as NSString).appendingPathComponent("audio-stats.json")
+    var lastStats = Date.distantPast
     let started = Date()
     while true {
-        Thread.sleep(forTimeInterval: 0.25)
+        Thread.sleep(forTimeInterval: 0.05)
+        audio?.playTalk()
+        if Date().timeIntervalSince(lastStats) >= 1 {
+            lastStats = Date()
+            let stats: [String: Any] = [
+                "state": audioState,
+                "mic": micStatus(),
+                "input": audio?.inputName ?? "",
+                "audioReadyMs": audioReadyMs,
+                "cameraReadyMs": cameraReadyMs,
+                "micBytes": audio?.micBytes.value ?? 0,
+                "firstMicMs": audio?.firstMic.value.map { Int($0.timeIntervalSince(begun) * 1000) } ?? -1,
+                "talkPlayed": audio?.talkPlayed.value ?? 0,
+                "talkBytes": audio?.talkBytes.value ?? 0,
+                "engineRunning": audio?.engine.isRunning ?? false,
+                "peak": Double(audio?.peak.value ?? 0),
+                "echo": audio?.echoCancelling ?? false,
+            ]
+            audio?.peak.value = 0
+            if let data = try? JSONSerialization.data(withJSONObject: stats) {
+                _ = fm.createFile(atPath: statsFile, contents: data, attributes: [.posixPermissions: 0o600])
+            }
+        }
         if fm.fileExists(atPath: stopFile) { break }
         if Date().timeIntervalSince(started) > maxSeconds { break }
         let touched = (try? fm.attributesOfItem(atPath: alive)[.modificationDate] as? Date) ?? started
         if Date().timeIntervalSince(touched) > 8 { break }
     }
     grabber.stop()
-    return ["frames": count.value, "seconds": Int(Date().timeIntervalSince(started))]
+    audio?.stop()
+    return ["frames": count.value, "seconds": Int(Date().timeIntervalSince(started)), "audio": audioState]
+}
+
+// ------------------------------------------------------------------ guard mode
+// The camera stays on (its green light too) while guard mode is on. Pictures are kept only when something moved,
+// and in "person" mode only when Vision, on this Mac, sees a person in them. Nothing leaves the Mac from here:
+// Brain picks the pictures up from <dir>/events and sends a notification to the paired phone.
+
+/// A 64×48 grayscale copy of the picture, for comparing one moment with the next.
+func grayThumbnail(_ image: CIImage, context: CIContext) -> [UInt8]? {
+    let w = 64, h = 48
+    let extent = image.extent
+    guard extent.width > 0, extent.height > 0 else { return nil }
+    let small = image
+        .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+        .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height))
+    var rgba = [UInt8](repeating: 0, count: w * h * 4)
+    context.render(small, toBitmap: &rgba, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                   format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+    var gray = [UInt8](repeating: 0, count: w * h)
+    for i in 0..<(w * h) {
+        gray[i] = UInt8((Int(rgba[i * 4]) * 30 + Int(rgba[i * 4 + 1]) * 59 + Int(rgba[i * 4 + 2]) * 11) / 100)
+    }
+    return gray
+}
+
+/// How much of the picture changed: the share of the small copy's points that changed clearly.
+func changedShare(_ a: [UInt8], _ b: [UInt8]) -> Double {
+    guard a.count == b.count, !a.isEmpty else { return 0 }
+    var changed = 0
+    for i in 0..<a.count where abs(Int(a[i]) - Int(b[i])) > 28 { changed += 1 }
+    return Double(changed) / Double(a.count)
+}
+
+/// How many people Vision sees in the picture (on this Mac, no network).
+func countPeople(_ image: CIImage) -> Int {
+    let request = VNDetectHumanRectanglesRequest()
+    let handler = VNImageRequestHandler(ciImage: image, options: [:])
+    do { try handler.perform([request]) } catch { return 0 }
+    return (request.results ?? []).filter { $0.confidence >= 0.5 }.count
+}
+
+func cameraGuard(_ req: [String: Any]) throws -> Any {
+    let dir = str(req, "dir")
+    if dir.isEmpty { throw Failure(code: "bad-request", message: "no dir") }
+    let maxSeconds = min(43200.0, max(30.0, (req["maxSeconds"] as? Double) ?? 3600))
+    let personOnly = ((req["mode"] as? String) ?? "person") != "motion"
+    let threshold = min(0.5, max(0.005, (req["threshold"] as? Double) ?? 0.03))
+    let cooldown = max(10.0, (req["cooldown"] as? Double) ?? 60)
+    let fm = FileManager.default
+    let events = (dir as NSString).appendingPathComponent("events")
+    try? fm.createDirectory(atPath: events, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let stopFile = (dir as NSString).appendingPathComponent("stop")
+    let alive = (dir as NSString).appendingPathComponent("alive")
+    let context = CIContext()
+    let started = Date()
+    let lastLook = Box(Date.distantPast)
+    let lastEvent = Box(Date.distantPast)
+    let previous = Box<[UInt8]?>(nil)
+    let pending = Box<(people: Int, changed: Double)?>(nil)
+    let count = Box(0)
+    // Twice a second is enough to notice someone; the first seconds are skipped while the camera adjusts its light.
+    let gate: () -> Bool = {
+        if Date().timeIntervalSince(lastLook.value) < 0.5 { return false }
+        lastLook.value = Date()
+        return true
+    }
+    let inspect: (CIImage) -> Bool = { image in
+        guard let gray = grayThumbnail(image, context: context) else { return false }
+        let before = previous.value
+        previous.value = gray
+        guard let before = before, Date().timeIntervalSince(started) > 3,
+              Date().timeIntervalSince(lastEvent.value) > cooldown else { return false }
+        let changed = changedShare(before, gray)
+        if changed < threshold { return false }
+        let people = countPeople(image)
+        if personOnly && people == 0 { return false }
+        pending.value = (people, changed)
+        return true
+    }
+    let grabber = FrameGrabber(quality: 0.75, maxWidth: 1280, gate: gate, inspect: inspect) { jpeg in
+        guard let found = pending.value else { return true }
+        pending.value = nil
+        lastEvent.value = Date()
+        let name = String(Int(Date().timeIntervalSince1970 * 1000))
+        let picture = (events as NSString).appendingPathComponent("\(name).jpg")
+        let info = (events as NSString).appendingPathComponent("\(name).json")
+        let json = "{\"people\":\(found.people),\"changed\":\(String(format: "%.3f", found.changed))}"
+        if fm.createFile(atPath: picture, contents: jpeg, attributes: [.posixPermissions: 0o600]) {
+            // The note goes last: Brain takes an event only once its note exists.
+            _ = fm.createFile(atPath: info, contents: Data(json.utf8), attributes: [.posixPermissions: 0o600])
+            count.value += 1
+        }
+        return true
+    }
+    try grabber.start()
+    while true {
+        Thread.sleep(forTimeInterval: 0.5)
+        if fm.fileExists(atPath: stopFile) { break }
+        if Date().timeIntervalSince(started) > maxSeconds { break }
+        let touched = (try? fm.attributesOfItem(atPath: alive)[.modificationDate] as? Date) ?? started
+        if Date().timeIntervalSince(touched) > 15 { break }
+    }
+    grabber.stop()
+    return ["events": count.value, "seconds": Int(Date().timeIntervalSince(started))]
+}
+
+// ------------------------------------------------------------------ WhatsApp (sending only)
+// The official WhatsApp app on this Mac: it opens the chat with the text already written (whatsapp://send),
+// and Brain Helper presses Return in it. Needs the Accessibility permission, an unlocked Mac, and WhatsApp
+// signed in. Nothing is read from WhatsApp.
+
+let whatsAppIds = ["net.whatsapp.WhatsApp", "desktop.WhatsApp"]
+
+func accessibilityStatus() -> String { AXIsProcessTrusted() ? "full" : "denied" }
+
+func screenLocked() -> Bool {
+    guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    if let locked = info["CGSSessionScreenIsLocked"] as? Bool { return locked }
+    return ((info["CGSSessionScreenIsLocked"] as? Int) ?? 0) == 1
+}
+
+func whatsAppInstalled() -> Bool {
+    whatsAppIds.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+}
+
+func frontWhatsApp() -> NSRunningApplication? {
+    guard let front = NSWorkspace.shared.frontmostApplication, let id = front.bundleIdentifier, whatsAppIds.contains(id) else { return nil }
+    return front
+}
+
+func whatsAppSend(_ req: [String: Any]) throws -> Any {
+    let phone = String(str(req, "phone").filter { $0.isASCII && $0.isNumber })
+    let text = str(req, "text")
+    if phone.count < 8 || phone.count > 15 || text.isEmpty { throw Failure(code: "bad-request", message: "phone/text") }
+    guard let appURL = whatsAppIds.lazy.compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }).first else {
+        throw Failure(code: "whatsapp-missing", message: "WhatsApp is not installed")
+    }
+    if !AXIsProcessTrusted() { throw Failure(code: "accessibility-denied", message: "no accessibility permission") }
+    if screenLocked() { throw Failure(code: "screen-locked", message: "the Mac is locked") }
+
+    var parts = URLComponents()
+    parts.scheme = "whatsapp"
+    parts.host = "send"
+    parts.queryItems = [URLQueryItem(name: "phone", value: phone), URLQueryItem(name: "text", value: text)]
+    // A "+" in the text would arrive as a space.
+    parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    guard let url = parts.url else { throw Failure(code: "bad-request", message: "url") }
+
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = true
+    let opened = DispatchSemaphore(value: 0)
+    let openError = Box<Error?>(nil)
+    NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config) { _, error in
+        openError.value = error
+        opened.signal()
+    }
+    if opened.wait(timeout: .now() + 15) == .timedOut { throw Failure(code: "whatsapp-open", message: "WhatsApp did not open") }
+    if let e = openError.value { throw Failure(code: "whatsapp-open", message: e.localizedDescription) }
+
+    // WhatsApp in front, then a moment for the chat and its draft to load.
+    var app: NSRunningApplication? = nil
+    let deadline = Date().addingTimeInterval(12)
+    while Date() < deadline {
+        if let a = frontWhatsApp() { app = a; break }
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: whatsAppIds[0]).first
+            ?? NSRunningApplication.runningApplications(withBundleIdentifier: whatsAppIds[1]).first {
+            running.activate()
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    guard let wa = app else { throw Failure(code: "whatsapp-front", message: "WhatsApp did not come to the front") }
+    Thread.sleep(forTimeInterval: 2.5)
+    // Only if nothing else took the front meanwhile: Return must go to WhatsApp and nowhere else.
+    guard frontWhatsApp()?.processIdentifier == wa.processIdentifier else {
+        throw Failure(code: "whatsapp-front", message: "another app came to the front")
+    }
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false) else {
+        throw Failure(code: "error", message: "keyboard event")
+    }
+    down.postToPid(wa.processIdentifier)
+    up.postToPid(wa.processIdentifier)
+    Thread.sleep(forTimeInterval: 0.6)
+    return ["sent": true, "phone": phone]
 }
 
 func status() -> Any {
-    var out: [String: Any] = ["calendar": ekStatus(.event), "reminders": ekStatus(.reminder), "contacts": contactsStatus(), "camera": cameraStatus()]
+    var out: [String: Any] = ["calendar": ekStatus(.event), "reminders": ekStatus(.reminder), "contacts": contactsStatus(), "camera": cameraStatus(),
+                              "microphone": micStatus(), "accessibility": accessibilityStatus(),
+                              "whatsapp": whatsAppInstalled() ? "installed" : "missing"]
     let store = EKEventStore()
     if ekStatus(.event) == "full" { out["calendars"] = calendars(store) }
     if ekStatus(.reminder) == "full" { out["lists"] = reminderLists(store) }
@@ -493,6 +882,11 @@ func authorize() -> Any {
     if ekStatus(.reminder) == "notDetermined" { _ = requestEventKit(store, .reminder) }
     if contactsStatus() == "notDetermined" { _ = requestContacts() }
     if cameraStatus() == "notDetermined" { _ = requestCamera() }
+    if micStatus() == "notDetermined" { _ = requestMic() }
+    // Accessibility can't be asked for in a window of our own: macOS shows its prompt and opens Settings.
+    if !AXIsProcessTrusted() {
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
     // Notes and Messages are controlled through AppleScript: macOS asks once for each.
     var notes = "full"
     var messages = "full"
@@ -504,7 +898,8 @@ func authorize() -> Any {
     } catch { messages = "error" }
     return [
         "calendar": ekStatus(.event), "reminders": ekStatus(.reminder), "contacts": contactsStatus(),
-        "notes": notes, "messages": messages, "camera": cameraStatus(),
+        "notes": notes, "messages": messages, "camera": cameraStatus(), "microphone": micStatus(),
+        "accessibility": accessibilityStatus(),
     ]
 }
 
@@ -523,6 +918,8 @@ func handle(_ req: [String: Any]) throws -> Any {
     case "applescript": return ["output": try runAppleScript(str(req, "source"))]
     case "cameraPhoto": return try cameraPhoto(req)
     case "cameraLive": return try cameraLive(req)
+    case "cameraGuard": return try cameraGuard(req)
+    case "whatsappSend": return try whatsAppSend(req)
     default: throw Failure(code: "bad-request", message: "unknown op")
     }
 }

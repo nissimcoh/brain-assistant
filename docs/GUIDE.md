@@ -111,7 +111,7 @@ File → **Add to Dock**.
 
 <p align="center"><img src="screenshots/notifications.jpg" width="260" alt="Notification settings"></p>
 
-1. In the Home Screen app: menu → **Settings** → **Notifications** → **Turn on notifications**.
+1. In the Home Screen app: **⋯** on Home → **Settings** → **Notifications** → **Turn on notifications**.
 2. iOS asks for permission: **Allow**.
 3. Tap **Test notification**, and go to the Home Screen. A notification from Brain arrives within a few seconds.
 
@@ -167,6 +167,7 @@ macOS shows up to six windows, one after another. Approve each one:
 - Reminders: **Allow Full Access**
 - Contacts: **Allow**
 - Camera: **Allow** (only needed for photos and live view from the Mac)
+- Microphone: **Allow** (only needed to hear the house in a live view)
 - "Brain Helper wants to control Notes": **OK**
 - "Brain Helper wants to control Messages": **OK**
 
@@ -264,7 +265,8 @@ Talk to Brain the way you'd talk to an assistant, in Hebrew. A few things to try
 
 - "תצלם לי מה קורה בבית" (take a photo of what's going on at home) shows an approval card. **Approve**, and one photo arrives,
   with a description. It stays on the Mac and never goes to the cloud.
-- Menu → **Mac camera** shows a live view for as long as that screen is open, up to 5 minutes at a time. **Stop** ends it.
+- The **My Mac** tab → **Live camera view** shows a live view for as long as that screen is open, up to 5 minutes at a time. **Stop** ends it.
+- In the live view, **Listen** plays the sound at the Mac, and **Talk** plays your voice on the Mac's speakers. You can listen and talk at once, with echo cancelled like in a phone call.
 - The green light next to the Mac's camera is on whenever it's used, and the Mac shows a notification when a live view starts.
   The camera works only while the Mac is awake with its lid open.
 
@@ -286,7 +288,7 @@ Talk to Brain the way you'd talk to an assistant, in Hebrew. A few things to try
 
 <p align="center"><img src="screenshots/memory.jpg" width="260" alt="Memory"> <img src="screenshots/menu.jpg" width="260" alt="The menu with conversations"></p>
 
-- "תזכור ש…" (remember that…) saves a fact. Everything Brain remembers is in menu → **Memory**, where you can edit or delete it.
+- "תזכור ש…" (remember that…) saves a fact. Everything Brain remembers is in **⋯** on Home → **Memory**, where you can edit or delete it.
 - "מה דיברנו על…" (what did we say about…) searches past conversations.
 - The menu has your conversations (pin, rename, delete), **My Mac** (battery, storage, open apps), **Settings** and the **Activity log**.
 
