@@ -170,7 +170,7 @@ async function brain(opts: { apple?: ReturnType<typeof createApple> | null; goog
   };
   const approve = async (id: string, args?: Record<string, string>) =>
     (await fetch(`${base}/api/actions/${id}`, { method: 'POST', headers: H, body: JSON.stringify({ decision: 'approve', args }) })).text();
-  return { base, H, chat, approve };
+  return { base, H, chat, approve, db };
 }
 const card = (evs: { event: string; data: any }[]) => evs.find((e) => e.event === 'approval')?.data;
 const toolNames = (r: OllamaRequest) => (r.tools ?? []).map((t) => t.function.name);
@@ -272,7 +272,7 @@ test('a reminder: the card, the list, and the time that makes the iPhone ring', 
   const { chat, approve } = await brain({ apple: fakeApple() });
   const evs = await chat('תזכיר לי מחר ב-8 להתקשר לבנק');
   assert.ok(toolNames(requests[0]).includes('reminder_create'));
-  assert.ok(!toolNames(requests[0]).includes('message_send'), 'only the reminders group joined');
+  assert.ok(!toolNames(requests[0]).includes('note_create'), 'only the reminders group joined (notes did not)');
   assert.match(requests[0].messages[0].content, /תזכורת עם שעה מצלצלת באייפון/);
   const c = card(evs);
   assert.deepEqual(c.fields.map((f: { label: string }) => f.label), ['תזכורת', 'תאריך', 'שעה', 'רשימה']);
@@ -280,6 +280,19 @@ test('a reminder: the card, the list, and the time that makes the iPhone ring', 
   await approve(c.id);
   const made = calls.find((x) => x.op === 'createReminder')!;
   assert.deepEqual([made.title, made.due, made.list], ['להתקשר לבנק', `${tomorrow}T08:00`, 'l2']);
+});
+
+test('when a group that is not there from the start joins a long conversation, old file contents are shortened in the same re-read', async () => {
+  const { chat, db } = await brain({ apple: fakeApple() });
+  const id = (await chat('היי')).find((e) => e.event === 'meta')!.data.conversationId as string;
+  db.addMessage(id, 'tool', 'ק'.repeat(6000), { toolName: 'read_file' });
+  await chat('תודה', id);
+  assert.ok(requests.at(-1)!.messages.some((m) => m.content.length === 6000), 'before: the file is there in full');
+  assert.ok(!toolNames(requests.at(-1)!).includes('reminder_create'));
+  await chat('תזכיר לי מחר ב-8 להתקשר לבנק', id);
+  const req = requests.find((r) => toolNames(r).includes('reminder_create'))!;
+  const sizes = req.messages.filter((m) => m.role === 'tool').map((m) => m.content.length);
+  assert.ok(Math.max(...sizes) < 2000, 'the old file was shortened when the reminders joined');
 });
 
 test('a reminder with a time and no day: today if still ahead, otherwise tomorrow', async () => {

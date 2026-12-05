@@ -50,6 +50,12 @@ export const INTENTS: Record<PersonalGroup, RegExp> = {
   agents: /קלוד|claude|קודקס|codex|סוכן הקוד|סוכני הקוד|הסוכן/i,
   camera: /מצלמ|תצלם|צלם לי|לצלם|תמונה מה?מק|camera|webcam|מה קורה בבית|מה רואים בבית/i,
 };
+/**
+ * Offered from the start of every conversation when connected, so the first mail / calendar / contact /
+ * message request doesn't change the tools mid-conversation (Ollama would re-read all of it: 25–60 s on
+ * the M4). The new-conversation warm-up reads them in advance. The rest join when asked for.
+ */
+export const START_GROUPS: readonly PersonalGroup[] = ['mail', 'contacts', 'calendar', 'messages'];
 /** Kept for older callers: mail, calendar or contacts. */
 export const GOOGLE_INTENT = new RegExp([INTENTS.mail.source, INTENTS.calendar.source, INTENTS.contacts.source].join('|'), 'i');
 
@@ -200,6 +206,8 @@ export function createAgent(deps: AgentDeps) {
     trimBefore?: string;
     /** Personal tool groups this conversation asked for; they stay from then on. */
     groups?: PersonalGroup[];
+    /** The groups offered on the last message (a new one means Ollama re-reads the conversation). */
+    offered?: PersonalGroup[];
     /** Version 0.8: mail + calendar. */
     google?: boolean;
     /** Where this conversation is answered, once the user chose (sticky until they switch back). */
@@ -402,10 +410,27 @@ export function createAgent(deps: AgentDeps) {
     db.audit('engine.changed', { conversationId, engine, fromCard });
   }
 
+  /** Whether each group can be offered now (Google / Apple / the coding agents / the camera are connected). */
+  async function availability(groups: PersonalGroup[]): Promise<boolean[]> {
+    const needsGoogle = groups.some((g) => g === 'mail' || g === 'contacts' || g === 'calendar');
+    const google = needsGoogle && toolContext.google ? toolContext.google.available().catch(() => false) : Promise.resolve(false);
+    const available = await Promise.all(groups.map(async (g) => {
+      if (g === 'mail') return google;
+      if (g === 'agents') return !!toolContext.agents && Object.values(toolContext.agents.available()).some(Boolean);
+      if (g === 'camera') return !!toolContext.camera && (await toolContext.camera.available().catch(() => false));
+      const hasApple = await toolContext.apple?.has(g).catch(() => false);
+      return hasApple || ((g === 'contacts' || g === 'calendar') && (await google));
+    }));
+    // Populate account labels before building a mail prompt or resolving a calendar name.
+    await google;
+    return available;
+  }
+
   /**
    * The personal tool groups of this conversation: `on` (offered) and `off` (asked for, but not
-   * connected: the model explains how to connect). A group joins when the conversation first asks
-   * about it and stays, so the tools don't change from one message to the next (Ollama's cache).
+   * connected: the model explains how to connect). START_GROUPS are offered from the first message
+   * whenever they are connected; the others join when the conversation first asks about them and
+   * stay, so the tools don't change from one message to the next (Ollama's cache).
    */
   async function personalGroups(conversationId: string): Promise<Personal> {
     const state = db.getSetting<ContextState>(stateKey(conversationId), {});
@@ -415,33 +440,25 @@ export function createAgent(deps: AgentDeps) {
     if (last) for (const g of PERSONAL_GROUPS) if (INTENTS[g].test(last)) wanted.add(g);
     // Writing to someone needs their address or number.
     if (wanted.has('mail') || wanted.has('messages')) wanted.add('contacts');
-    if (wanted.size !== before || (state.google && !state.groups)) {
+    const groups = PERSONAL_GROUPS.filter((g) => wanted.has(g) || START_GROUPS.includes(g));
+    const available = await availability(groups);
+    const on = groups.filter((_, i) => available[i]);
+    const off = groups.filter((g, i) => !available[i] && wanted.has(g));
+    const offered = state.offered ?? (state.groups ? [...state.groups] : state.google ? [] : [...START_GROUPS]);
+    const grew = on.some((g) => !offered.includes(g));
+    if (wanted.size !== before || (state.google && !state.groups) || grew || offered.join() !== on.join()) {
       state.groups = PERSONAL_GROUPS.filter((g) => wanted.has(g));
+      state.offered = on;
       delete state.google;
       // New tools change the start of the request, so Ollama reads the whole conversation again anyway.
       // That's the moment to also shorten old tool results (a file read earlier, say): one re-read of a
       // short conversation instead of a long one, and every later message is lighter too.
-      if (wanted.size > before) {
+      if (grew) {
         const lastUser = db.listMessages(conversationId, state.start).findLast((m) => m.role === 'user');
         if (lastUser) state.trimBefore = lastUser.id;
       }
       db.setSetting(stateKey(conversationId), state);
     }
-    if (!wanted.size) return { on: [], off: [] };
-    const needsGoogle = wanted.has('mail') || wanted.has('contacts') || wanted.has('calendar');
-    const google = needsGoogle && toolContext.google ? toolContext.google.available().catch(() => false) : Promise.resolve(false);
-    const groups = PERSONAL_GROUPS.filter(g => wanted.has(g));
-    const available = await Promise.all(groups.map(async g => {
-      if (g === 'mail') return google;
-      if (g === 'agents') return !!toolContext.agents && Object.values(toolContext.agents.available()).some(Boolean);
-      if (g === 'camera') return !!toolContext.camera && (await toolContext.camera.available().catch(() => false));
-      const hasApple = await toolContext.apple?.has(g).catch(() => false);
-      return hasApple || ((g === 'contacts' || g === 'calendar') && await google);
-    }));
-    // Populate account labels before building a mail prompt or resolving a calendar name.
-    await google;
-    const on = groups.filter((_, i) => available[i]);
-    const off = groups.filter((_, i) => !available[i]);
     return { on, off };
   }
 
@@ -452,14 +469,25 @@ export function createAgent(deps: AgentDeps) {
    */
   async function warm(signal?: AbortSignal): Promise<{ promptMs?: number; promptTokens?: number }> {
     const { localModel: model } = deps.settings();
+    // Exactly what the first message of a new conversation sends (personalGroups with nothing asked yet).
+    const groups = [...START_GROUPS];
+    const available = await availability(groups);
+    const on = groups.filter((_, i) => available[i]);
     const stream = streamChat(
       config.ollamaUrl,
       model,
       [
-        { role: 'system', content: systemPrompt(new Date(), db.listMemories()) },
+        {
+          role: 'system',
+          content: systemPrompt(new Date(), db.listMemories(), {
+            groups: on,
+            off: [],
+            accounts: on.includes('mail') ? (toolContext.google?.knownAccounts() ?? []).map((a) => `${a.label} (${a.email})`) : undefined,
+          }),
+        },
         { role: 'user', content: 'היי' },
       ],
-      { signal, keepAlive: config.keepAlive, think: false, tools: tools.specs(CORE_GROUPS), contextLength: config.contextLength, maxTokens: 1 },
+      { signal, keepAlive: config.keepAlive, think: false, tools: tools.specs([...CORE_GROUPS, ...on]), contextLength: config.contextLength, maxTokens: 1 },
     );
     let next = await stream.next();
     while (!next.done) next = await stream.next();

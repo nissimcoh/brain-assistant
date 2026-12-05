@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/). To update, see [Updating and uninstalling](README.md#updating-and-uninstalling).
 Versions marked **Requires `npm run apple:setup`** change Brain Helper: run the command after updating and approve the permissions again.
 
+## [0.22.4] - 2026-12-04
+
+### Changed
+- Mail, contacts, calendar and messages are offered from the first message of every conversation (when connected),
+  and the new-conversation pre-read includes them. Before, the first mail or calendar request in a conversation
+  added these tools mid-conversation, which made the Mac model re-read the whole conversation (25–60 s on an M4).
+  The pre-read of a new conversation now takes a few seconds longer, in the background.
+
 ## [0.22.3] - 2026-12-04
 
 **Requires `npm run apple:setup`** (Brain Helper changed).
