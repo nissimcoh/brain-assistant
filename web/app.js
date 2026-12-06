@@ -3171,7 +3171,7 @@ function paintWeather(h) {
   const w = h.weather.value;
   $('#weather-icon').textContent = w.now.icon;
   $('#weather-temp').textContent = `${w.now.temp}°`;
-  $('#weather-desc').textContent = `${w.place} · ${w.now.text} · מרגיש ${w.now.feels}°`;
+  $('#weather-desc').replaceChildren(el$('strong', '', w.place), el$('span', '', `${w.now.text} · מרגיש ${w.now.feels}°`));
   const range = $('#weather-range');
   const hi = el$('span', '', `${w.today.min}°–${w.today.max}°`);
   hi.dir = 'ltr';

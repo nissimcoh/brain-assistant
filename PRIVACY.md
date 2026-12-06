@@ -11,7 +11,8 @@
 - **Your data stays on your Mac** unless you choose otherwise: conversations, memory, the activity log, your keys and
   your Google permissions are all kept there.
 - **Nothing leaves the Mac without a reason you can see:** a cloud model only when you ask for it (and only the
-  kinds of data you allow), Google only for your own mail and calendar, Apple's push service only as encrypted notifications.
+  kinds of data you allow), Google only for your own mail and calendar, Apple's push service only as encrypted notifications,
+  and public services (the weather, exchange rates, coin prices) only a city name or coin symbols.
 - **No analytics, no telemetry, no ads, no tracking.** Brain does not phone home.
 - **Nothing is changed or sent on your behalf without your approval** on a card that shows the recipient and the exact text.
 - **The Mac's camera works only when you ask:** a photo after you approve it, or a live view while you watch it.
@@ -39,6 +40,8 @@ so you can decide what to connect.
 | Calendar, reminders, contacts, notes, messages, files | Where they already are (Apple apps, iCloud, your disk). Brain reads them when a request needs them | Only what a request needs, as described below |
 | Photos and files you send from the phone | `~/.brain/uploads` (readable only by you), with their conversation. Text read from a document is kept in `brain.db` | Only to a cloud model, as part of your message in a conversation that's in the cloud |
 | Photos from the Mac's camera | `~/.brain/uploads`, with their conversation | Never. Not even in a conversation that's in the cloud |
+| Guard-mode pictures | `~/.brain/guard`, the newest 50 | Never |
+| Routine settings (times, the city for the weather, the coin list) and what they already sent | `~/.brain/brain.db` | The city goes to Open-Meteo and the coin symbols to CoinGecko, as described below |
 | Live view from the Mac's camera | Not stored. Frames pass through a temporary folder in `~/.brain` that is deleted when the view stops | Only to your paired phone, while you watch |
 | On the iPhone | The pairing token, unsent drafts, the app's own files, files you asked Brain to send you, and photos you opened | Cleared when you disconnect the device |
 
@@ -92,6 +95,8 @@ If you turn on notifications, the Mac sends them through Apple's push service. E
 for one device ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)), so Apple can deliver it but cannot read it.
 Brain sends only to the real push services (Apple, Google, Mozilla, Microsoft), and a disconnected device gets nothing.
 A notification may show the start of a reply on your lock screen; turn off "Show the start of the reply" if you'd rather it didn't.
+Routine notifications (the morning summary, important mail, coin alerts) are written on the Mac, without a model, and travel
+the same encrypted way; each routine can be turned off in the Routines tab.
 
 ### Web search: your search words
 
@@ -114,7 +119,8 @@ list, stops the old one.
 
 ### Coin prices: which coins you watch
 
-The coin list on Home asks CoinGecko's public API for prices, from your Mac, every few minutes while it's in use.
+The coin list asks CoinGecko's public API for prices, from your Mac: when Home is open, when you ask, and every few
+minutes while the coin alert routine is on.
 CoinGecko sees which coins are on the list and your Mac's internet address, nothing else: no account, no key, no
 amounts and no exchange. An empty list sends nothing.
 
@@ -124,6 +130,7 @@ The weather comes from [Open-Meteo](https://open-meteo.com) and the shekel's exc
 [Bank of Israel](https://www.boi.org.il)'s public rates, both from your Mac, with no account and no key.
 Open-Meteo receives the coordinates of the city you chose (for a place that isn't on Brain's list of Israeli cities,
 its name first, to find it) and your Mac's internet address. The Bank of Israel receives only a request for today's rates.
+They are asked when Home is open, for the morning summary, and when you ask about the weather or a currency.
 Nothing about you, your calendar or your messages is sent with them.
 
 ### Tailscale: the connection between your devices
@@ -178,12 +185,13 @@ own settings and its own provider's terms.
 
 You decide how long data is kept. Nothing is deleted on a schedule, and nothing needs to be requested from anyone:
 
-- **A conversation:** menu → ⋯ next to it → Delete. Its photos and files are deleted from the Mac with it.
+- **A conversation:** Chats → ⋯ next to it → Delete. Its photos and files are deleted from the Mac with it.
 - **A photo or file you started to send but didn't:** deleted from the Mac automatically after a day.
-- **A fact in memory:** menu → Memory → 🗑.
-- **A device:** on that device, menu → Disconnect this device. Its token stops working at once.
+- **A fact in memory:** ⋯ on Home → Memory → 🗑.
+- **A device:** on that device, ⋯ on Home → Disconnect this device. Its token stops working at once.
 - **Google:** Settings → Mail and calendar → Disconnect (also revokes it at Google).
-- **Apple:** System Settings → Privacy & Security → Brain Helper.
+- **Guard-mode pictures:** My Mac → Guard mode → delete them in the app.
+- **Apple:** System Settings → Privacy & Security → (Calendars, Reminders, Contacts, Camera, Microphone, Accessibility, Automation) → Brain Helper.
 - **Cloud and search keys:** `npm run cloud:key -- anthropic --remove`, `npm run web:key -- --remove`.
 - **Everything:** `npm run service:uninstall`, then delete the `~/.brain` folder and `~/Applications/Brain Helper.app`.
 
