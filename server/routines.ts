@@ -6,8 +6,8 @@ import type { AgentSession } from './agents.ts';
 import { formatChange, formatUsd, type Price } from './coins.ts';
 
 export interface RoutineSettings {
-  /** The morning summary: calendar, reminders, mail and coins, as a notification. */
-  morning: { on: boolean; time: string };
+  /** The morning summary: weather, calendar, reminders, mail, coins and rates, as a notification. `city`: for the weather (Home too). */
+  morning: { on: boolean; time: string; city: string };
   /** A coin moved more than `threshold` percent in 24 hours. */
   coinAlert: { on: boolean; threshold: number };
   /** A request to Claude Code / Codex stopped by the usage limit goes on by itself when it resets. */
@@ -34,7 +34,7 @@ export interface RoutineState {
 }
 
 export const DEFAULT_ROUTINES: RoutineSettings = {
-  morning: { on: true, time: '08:00' },
+  morning: { on: true, time: '08:00', city: 'ירושלים' },
   coinAlert: { on: true, threshold: 5 },
   autoResume: { on: true },
   agentWaiting: { on: true, minutes: 10, onlyAway: true },
@@ -49,7 +49,11 @@ export function routineSettings(raw: unknown): RoutineSettings {
   const time = hhmm(r.morning?.time, DEFAULT_ROUTINES.morning.time);
   const num = (v: unknown, min: number, max: number, d: number) => (typeof v === 'number' && v >= min && v <= max ? v : d);
   return {
-    morning: { on: on('morning'), time },
+    morning: {
+      on: on('morning'),
+      time,
+      city: typeof r.morning?.city === 'string' && r.morning.city.trim() && r.morning.city.trim().length <= 60 ? r.morning.city.trim() : DEFAULT_ROUTINES.morning.city,
+    },
     coinAlert: { on: on('coinAlert'), threshold: num(r.coinAlert?.threshold, 1, 50, DEFAULT_ROUTINES.coinAlert.threshold) },
     autoResume: { on: on('autoResume') },
     agentWaiting: {
@@ -130,11 +134,15 @@ export interface BriefData {
   reminders: string[];
   mail: { label: string; unread: number; more: boolean }[];
   coins: Price[];
+  /** One line each (info.ts), when available. */
+  weather?: string;
+  rates?: string;
 }
 
 /** The morning summary, written from a template: fast, free, and never sent to a model. */
 export function morningBrief(d: BriefData): { title: string; body: string } {
   const lines: string[] = [];
+  if (d.weather) lines.push(d.weather);
   if (d.events.length) {
     const first = d.events[0];
     const more = d.events.length > 1 ? ` (ועוד ${d.events.length - 1})` : '';
@@ -144,6 +152,7 @@ export function morningBrief(d: BriefData): { title: string; body: string } {
   const mail = d.mail.filter((m) => m.unread > 0).map((m) => `${m.unread}${m.more ? '+' : ''} ${m.label}`);
   if (mail.length) lines.push(`מיילים: ${mail.join(' · ')}`);
   if (d.coins.length) lines.push(d.coins.map((c) => `${c.symbol} ${formatUsd(c.usd)} (${formatChange(c.change24h)})`).join(' · '));
+  if (d.rates) lines.push(d.rates);
   return { title: 'בוקר טוב', body: lines.join('\n') };
 }
 

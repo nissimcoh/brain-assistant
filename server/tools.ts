@@ -7,6 +7,8 @@ import { addDays, type Google, GoogleError, heDay, israelInstant, matchAccount, 
 import { type Apple, AppleError, normalizeRecipient, whatsAppNumber } from './apple.ts';
 import { type Web, WebError } from './web.ts';
 import { AGENT_NAMES, type AgentKind, type Agents, type AgentSession, STATE_NAMES } from './agents.ts';
+import { type Coin, CoinError, formatChange, formatUsd, type Price } from './coins.ts';
+import { currencyCode, formatIls, type Info, InfoError, MAIN_CURRENCIES, ratesText, weatherText } from './info.ts';
 
 /** Runs a program with arguments (never through a shell). */
 export type Exec = (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
@@ -47,6 +49,16 @@ export interface ToolContext {
   agents?: Agents;
   /** Keeps a file with the conversation (uploads.ts) and returns its text, if it has any. */
   saveFile?: (name: string, bytes: Buffer, source: Attachment['source'], conversationId?: string) => Promise<{ attachment: Attachment; text: string | null }>;
+  /** The weather and the Bank of Israel's rates (info.ts). */
+  info?: Info;
+  /** Crypto prices (coins.ts) and the coins the user watches. */
+  coins?: {
+    prices(list: Coin[]): Promise<Price[]>;
+    resolve(symbol: string): Promise<Coin | null>;
+    list(): Coin[];
+  };
+  /** The city the user set for the weather (Routines → morning summary). */
+  homeCity?: () => string;
   /** The Mac's own camera (apple.ts through Brain Helper; photos kept by uploads.ts). */
   camera?: {
     available(): Promise<boolean>;
@@ -81,7 +93,7 @@ export interface ToolParam {
 export interface Tool {
   name: string;
   /** Category, used by the activity log. */
-  group: 'clock' | 'mac' | 'memory' | 'files' | 'web' | 'mail' | 'contacts' | 'calendar' | 'reminders' | 'notes' | 'messages' | 'agents' | 'camera';
+  group: 'clock' | 'mac' | 'memory' | 'files' | 'web' | 'mail' | 'contacts' | 'calendar' | 'reminders' | 'notes' | 'messages' | 'agents' | 'camera' | 'info';
   /** Short Hebrew name shown in the app and the activity log. */
   label: string;
   description: string;
@@ -1415,6 +1427,92 @@ const agentSend: Tool = {
   },
 };
 
+// ---------------------------------------------------------------- weather and prices (info.ts, coins.ts)
+
+const weatherTool: Tool = {
+  name: 'weather',
+  group: 'info',
+  label: 'מזג אוויר',
+  description:
+    "The weather now, the next hours and 7 days (temperatures, rain chance, wind, sunrise/sunset). `place` is a city or place; leave it empty for the user's own city.",
+  params: { place: { type: 'string', description: 'City or place, e.g. ירושלים, תל אביב, London. Empty: the user\'s city', maxLength: 80 } },
+  required: [],
+  requiresApproval: false,
+  summarize: (a, ctx) => `בדק את מזג האוויר ב${a.place || ctx.homeCity?.() || 'עיר שלך'}`,
+  chip: (a, ctx) => `🌤️ מזג אוויר · ${a.place || ctx.homeCity?.() || ''}`.replace(/ · $/, ''),
+  async run(args, ctx) {
+    if (!ctx.info) throw new ToolInputError('מזג האוויר לא זמין מבריין.');
+    const place = args.place || ctx.homeCity?.() || 'ירושלים';
+    try {
+      return weatherText(await ctx.info.weather(place)) + '\nענה רק על מה שנשאל (למשל רק מחר), בקצרה.';
+    } catch (err) {
+      throw new ToolInputError(err instanceof InfoError ? err.message : String(err));
+    }
+  },
+};
+
+const pricesTool: Tool = {
+  name: 'prices',
+  group: 'info',
+  label: 'מחירים ושערים',
+  description:
+    "Crypto prices (USD and ₪, 24h change) and the Bank of Israel's exchange rates to the shekel. With no arguments: the user's watched coins and the dollar, euro and pound. `coins`: symbols or names, comma separated. `currencies`: codes like USD, EUR, JPY.",
+  params: {
+    coins: { type: 'string', description: 'e.g. BTC, ETH, kaspa (empty: none, or the watch list when both are empty)', maxLength: 200 },
+    currencies: { type: 'string', description: 'e.g. USD, EUR (empty: none, or USD, EUR, GBP when both are empty)', maxLength: 100 },
+  },
+  required: [],
+  requiresApproval: false,
+  summarize: (a) => `בדק מחירים${a.coins ? `: ${a.coins}` : ''}${a.currencies ? ` · שערים: ${a.currencies}` : ''}`,
+  chip: (a) => `💱 ${[a.coins, a.currencies].filter(Boolean).join(' · ') || 'מחירים ושערים'}`,
+  async run(args, ctx) {
+    const both = !args.coins && !args.currencies;
+    const split = (v?: string) => (v ?? '').split(/[,،\s]+/).map((x) => x.trim()).filter(Boolean);
+    const codes = both ? MAIN_CURRENCIES : [...new Set(split(args.currencies).map((c) => currencyCode(c) ?? c.toUpperCase()))].slice(0, 10);
+    const parts: string[] = [];
+    let usd: number | undefined;
+    if (ctx.info && (codes.length || args.coins)) {
+      try {
+        const rates = await ctx.info.rates();
+        usd = rates.find((r) => r.code === 'USD')?.ils;
+        if (codes.length) parts.push(ratesText(rates, codes));
+      } catch (err) {
+        if (codes.length) parts.push(err instanceof InfoError ? err.message : 'שערי המטבע לא זמינים כרגע.');
+      }
+    } else if (codes.length) parts.push('שערי מטבע לא זמינים מבריין.');
+    if (both || args.coins) {
+      if (!ctx.coins) parts.unshift('מחירי קריפטו לא זמינים מבריין.');
+      else {
+        try {
+          let list: Coin[];
+          const missing: string[] = [];
+          if (both) list = ctx.coins.list();
+          else {
+            list = [];
+            for (const sym of split(args.coins).slice(0, 10)) {
+              const c = await ctx.coins.resolve(sym);
+              if (c) list.push(c);
+              else missing.push(sym);
+            }
+          }
+          const prices = await ctx.coins.prices(list);
+          const rows = prices.map((p) => `${p.symbol}: ${formatUsd(p.usd)}${usd ? ` (≈ ${formatIls(p.usd * usd)})` : ''}, ${formatChange(p.change24h)} ב־24 שעות`);
+          parts.unshift(
+            [
+              both ? 'המטבעות ברשימת המעקב (CoinGecko):' : 'מחירי קריפטו (CoinGecko):',
+              ...(rows.length ? rows : ['אין מטבעות ברשימת המעקב (מוסיפים בלשונית רוטינות).']),
+              ...(missing.length ? [`לא נמצאו: ${missing.join(', ')}.`] : []),
+            ].join('\n'),
+          );
+        } catch (err) {
+          parts.unshift(err instanceof CoinError ? err.message : 'מחירי קריפטו לא זמינים כרגע.');
+        }
+      }
+    }
+    return parts.join('\n\n');
+  },
+};
+
 export const PERSONAL_TOOLS: Tool[] = [
   mailSearch, mailRead, mailAttachment, mailSend, mailMarkRead,
   findContact,
@@ -1425,8 +1523,9 @@ export const PERSONAL_TOOLS: Tool[] = [
   whatsappSend,
   agentSessions, agentSession, agentSend,
   macCameraPhoto,
+  weatherTool, pricesTool,
 ];
-export const PERSONAL_GROUPS = ['mail', 'contacts', 'calendar', 'reminders', 'notes', 'messages', 'agents', 'camera'] as const;
+export const PERSONAL_GROUPS = ['mail', 'contacts', 'calendar', 'reminders', 'notes', 'messages', 'agents', 'camera', 'info'] as const;
 export type PersonalGroup = (typeof PERSONAL_GROUPS)[number];
 
 export const ALL_TOOLS: Tool[] = [

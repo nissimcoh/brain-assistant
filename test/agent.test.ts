@@ -20,6 +20,7 @@ interface OllamaRequest {
   options?: { num_predict?: number };
 }
 const requests: OllamaRequest[] = [];
+let silentOnce = 0;
 const INSTALLED = ['gemma4:e4b', 'other:1b'];
 
 function line(obj: unknown) {
@@ -46,6 +47,10 @@ const fakeOllama = createServer(async (req, res) => {
     res.end(line({ message: { content: '' }, done: true }));
   };
 
+  // Silent once right after a tool result, then answers (the retry).
+  if (last.role === 'tool' && r.messages.some((m) => m.content?.includes('שתיקה')) && silentOnce++ === 0) {
+    return res.end(line({ message: { content: '' }, done: true }));
+  }
   if (last.role === 'tool') return say(`דיווח: ${last.content}`);
   const text = last.content;
   if (text.includes('שעה')) return call('get_datetime', {});
@@ -192,6 +197,13 @@ test('a local model that runs on without an answer ends in a clear message, not 
   assert.equal(requests.at(-1)!.options?.num_predict, LOCAL_MAX_TOKENS, 'a length limit on every local answer');
   const long = await chat('תכתוב משהו ארוך');
   assert.match(textOf(long), /^התחלה של תשובה ארוכה\n\n\(התשובה נקטעה/);
+});
+
+test('an empty answer right after a tool result gets one more try before an error', async () => {
+  const evs = await chat('שתיקה ואז שעה');
+  assert.equal(evs.find((e) => e.event === 'error'), undefined, 'no error');
+  assert.match(textOf(evs), /^דיווח:/);
+  assert.equal(silentOnce, 2, 'the model was asked twice');
 });
 
 test('the watchdog stops a silent request, and a word resets it', async () => {

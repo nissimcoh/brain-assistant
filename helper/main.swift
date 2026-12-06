@@ -422,20 +422,34 @@ final class LiveAudio {
             guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
                 throw Failure(code: "mic-unavailable", message: "no microphone")
             }
-            converter = AVAudioConverter(from: inFormat, to: pcm16)
-            // With voice processing the input can have several channels: the first one is the processed voice.
-            if inFormat.channelCount > 1 { converter?.channelMap = [0] }
-            input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buffer, _ in
+            // No format of our own: the tap takes whatever the input really gives (voice processing changes its rate
+            // and channels, and a format that doesn't match stops the whole helper). The converter follows it.
+            input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
                 self?.write(buffer)
             }
         }
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch where echoCancelling {
+            // Voice processing refused on this Mac: sound without it rather than no sound.
+            engine.stop()
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+            echoCancelling = false
+            engine.prepare()
+            try engine.start()
+        }
         player.play()
     }
 
     func write(_ buffer: AVAudioPCMBuffer) {
-        guard let converter = converter, let out = out else { return }
+        guard let out = out, buffer.format.sampleRate > 0 else { return }
+        if converter == nil || converter!.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: pcm16)
+            // Several channels (voice processing can give more than one): the first is the voice.
+            if buffer.format.channelCount > 1 { converter?.channelMap = [0] }
+        }
+        guard let converter = converter else { return }
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate + 32)
         guard let converted = AVAudioPCMBuffer(pcmFormat: pcm16, frameCapacity: capacity) else { return }
         let given = Box(false)

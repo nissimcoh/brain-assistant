@@ -2,7 +2,7 @@
 
 [עברית](PRIVACY.he.md) · [Back to README](README.md)
 
-**Effective: November 23, 2026** (updated for photos, files and the Mac's camera in version 0.17)
+**Effective: December 6, 2026** (updated for the weather and exchange rates in version 0.23)
 
 ## The short version
 
@@ -117,6 +117,14 @@ list, stops the old one.
 The coin list on Home asks CoinGecko's public API for prices, from your Mac, every few minutes while it's in use.
 CoinGecko sees which coins are on the list and your Mac's internet address, nothing else: no account, no key, no
 amounts and no exchange. An empty list sends nothing.
+
+### Weather and exchange rates: a city name, nothing about you
+
+The weather comes from [Open-Meteo](https://open-meteo.com) and the shekel's exchange rates from the
+[Bank of Israel](https://www.boi.org.il)'s public rates, both from your Mac, with no account and no key.
+Open-Meteo receives the coordinates of the city you chose (for a place that isn't on Brain's list of Israeli cities,
+its name first, to find it) and your Mac's internet address. The Bank of Israel receives only a request for today's rates.
+Nothing about you, your calendar or your messages is sent with them.
 
 ### Tailscale: the connection between your devices
 

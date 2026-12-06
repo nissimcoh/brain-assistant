@@ -135,11 +135,15 @@ function personalLines(opts: { groups?: string[]; off?: string[]; accounts?: str
   if (on.has('camera')) {
     lines.push('אתה יכול לצלם תמונה אחת במצלמה של המק עם mac_camera_photo, רק אחרי אישור בכרטיס. אחרי הצילום אתה רואה את התמונה ויכול לתאר אותה.');
   }
+  if (on.has('info')) {
+    lines.push('מזג אוויר: weather (בלי מקום = העיר של המשתמש). מחירי קריפטו ושערי מטבע (בנק ישראל): prices. ענה מהנתונים שקיבלת, בקצרה, ואל תנחש מספרים.');
+  }
   const off = (opts.off ?? []).filter((g) => !on.has(g));
   if (off.includes('camera')) lines.push('המצלמה של המק לא מחוברת לבריין. אם מבקשים, הסבר שצריך להריץ במק: npm run apple:setup.');
   if (off.includes('agents')) lines.push('Claude Code ו־Codex לא מותקנים במק, אז אין לך גישה לשיחות איתם.');
   if (off.includes('mail')) lines.push('אין לך גישה למייל כי Google לא מחובר. אם מבקשים, הסבר שצריך להריץ במק: npm run google:connect.');
-  const appleOff = off.filter((g) => g !== 'mail' && g !== 'agents' && g !== 'camera');
+  if (off.includes('info')) lines.push('מזג אוויר ומחירים לא זמינים כרגע מבריין; אפשר לחפש באינטרנט עם web_search.');
+  const appleOff = off.filter((g) => g !== 'mail' && g !== 'agents' && g !== 'camera' && g !== 'info');
   if (appleOff.length) {
     const names: Record<string, string> = { contacts: 'אנשי קשר', calendar: 'יומן', reminders: 'תזכורות', notes: 'פתקים', messages: 'הודעות' };
     lines.push(`אין לך גישה ל${appleOff.map((g) => names[g]).join(', ל')}. אם מבקשים, הסבר שצריך להריץ במק: npm run apple:setup.`);

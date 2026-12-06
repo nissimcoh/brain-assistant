@@ -23,7 +23,7 @@
 </p>
 
 Brain lives on your Mac. It reads your mail, calendar, reminders, notes, contacts and files, searches the web,
-and keeps an eye on your coding agents (Claude Code and Codex). You talk to it from an app on your iPhone's Home Screen,
+tells you the weather, prices and exchange rates, and keeps an eye on your coding agents (Claude Code and Codex). You talk to it from an app on your iPhone's Home Screen,
 from anywhere, over your own private network. Nothing is opened to the internet.
 
 It sees everything, but it never changes anything on its own: every email, message, event, reminder, note,
@@ -76,6 +76,7 @@ and happens only after you tap **Approve**.
 | **Messages** | Find a contact's number. Just say *"tell Omer I'm on my way"* | Sending an iMessage, SMS or WhatsApp message from the Mac (*"…on WhatsApp"*; WhatsApp needs the Mac unlocked) |
 | **Files** | Search (Spotlight), read (text, PDF, Word, Pages…), list folders, send a file to the phone | Moving to the Trash (never deleting) |
 | **Web** | Search (Tavily, or DuckDuckGo without a key) and read pages | — |
+| **Weather and prices** | The weather now, the next hours and the week, for your city or any place; crypto prices in dollars and shekels; the Bank of Israel's exchange rates (dollar, euro, pound…) | — |
 | **Memory** | Remember lasting facts about you, search past conversations | Forgetting a fact |
 | **Your Mac** | Battery, disk, memory, open apps | Showing a notification, quitting an app |
 | **Coding agents** | Summarize what Claude Code / Codex did and where they stopped | Sending them a message ("tell it to continue") |
@@ -84,6 +85,11 @@ and happens only after you tap **Approve**.
 
 It also:
 
+- **Shows your day at a glance.** Five tabs: **Home** (the weather, today's events and reminders, unread mail,
+  coin prices and exchange rates, and what waits for your approval), **Tasks**, **Routines**, **Chats** and **My Mac**.
+- **Works on a schedule.** Routines send a **morning summary** (the weather, calendar, reminders, mail, coins, and the dollar
+  and euro), an alert for **important mail** (with quiet hours), an alert when a **coin moves** past your threshold, and an
+  update when a **coding agent** finishes or needs you. They are written on the Mac from a template, without a model.
 - **Keeps working when you leave the app.** Ask something, lock the phone, and the answer waits in the conversation,
   with a notification when it is ready.
 - **Opens without a connection.** The app starts even when the Mac is unreachable, and files it already received stay viewable.
@@ -92,7 +98,8 @@ It also:
 - **Catches false claims.** If an answer says "sent" or "scheduled" but no action ran, a warning appears under it.
 - **Answers simple questions at once.** "What time is it?" and "what's the date?" come from the Mac's clock, without waiting for a model.
 - **Never hangs silently.** While the Mac is still reading a long conversation, the app says so. A local answer that stalls is
-  stopped with a clear message and an offer to try the cloud.
+  stopped with a clear message and an offer to try the cloud. If the local model stops without a word after a tool result,
+  Brain gives it one more try before showing an error.
 
 ## Screenshots
 
@@ -125,6 +132,7 @@ flowchart LR
   server -. "only what you allow" .-> cloud["Cloud model<br/>(Anthropic / OpenAI)"]
   server -. "Google APIs" .-> google["Gmail, Calendar,<br/>Contacts"]
   server -. "sealed for your device" .-> apns["Apple push service"] -.-> phone
+  server -. "a city, coin symbols" .-> pub["Open-Meteo, Bank of Israel,<br/>CoinGecko (public, no account)"]
 ```
 
 - **The Mac does everything.** It holds every credential, runs every tool and stores every conversation.
@@ -163,6 +171,9 @@ The full details, including what each outside service receives and how to delete
   macOS lights the green light, the Mac shows a notification when a live view starts, and photos from the Mac's camera never go to the cloud.
 - **Everything is logged.** The activity log (⋯ on Home → Activity) shows every tool, approval and cloud request
   (with what was allowed and an estimated cost).
+
+- **Public data needs no account.** The weather, exchange rates and coin prices come from public services, which get a city
+  or coin symbols, never anything about you.
 
 Recommended: turn on FileVault, and set a monthly spending limit with your cloud provider.
 
@@ -484,7 +495,8 @@ so they never touch your data or the network. [TESTING.md](TESTING.md) has the m
 
 ## Roadmap
 
-- WhatsApp
+- A local model fine-tuned on Brain's own requests (better Hebrew and tool use on the Mac)
+- Stock market indices on Home
 - Reading SMS and iMessage (today Brain can only send)
 - Voice: speaking to Brain and hearing answers
 - Saving an email attachment straight to a folder on the Mac (after approval), and downloading invoices that arrive as links

@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/). To update, see [Updating and uninstalling](README.md#updating-and-uninstalling).
 Versions marked **Requires `npm run apple:setup`** change Brain Helper: run the command after updating and approve the permissions again.
 
+## [0.23.0] - 2026-12-06
+
+### Added
+- **The weather** ("מה מזג האוויר מחר?", "יירד גשם בחיפה?"): now, the next 12 hours and 7 days, for your city or any
+  place, from Open-Meteo (public, no key). Israel's cities are built in; other places are looked up by name.
+- **Prices and exchange rates** ("כמה הדולר?", "מה המחיר של ביטקוין?"): crypto prices in dollars and shekels, and the
+  Bank of Israel's representative rates for any currency it publishes (public, no key).
+- Home shows the weather (now, the next hours and the next three days) and the dollar, euro and pound beside the coins.
+- The morning summary now opens with the day's weather and ends with the dollar and euro.
+- Routines → Morning summary: **City for the weather** (default ירושלים). Home and "what's the weather" use it too.
+
+### Fixed
+- The local model sometimes stopped without a word right after a tool result (often one that failed) and the user saw
+  "the model returned an empty answer". It now gets one more try from the same cached start before an error is shown.
+
+## [0.22.5] - 2026-12-05
+
+**Requires `npm run apple:setup`** (Brain Helper changed).
+
+### Fixed
+- Listening and talking at once could stop the live view: with echo cancellation on, the Mac's microphone changes its
+  format, and the helper insisted on the old one. It now takes the format the microphone really gives, and if macOS
+  refuses echo cancellation, sound goes on without it instead of stopping.
+
 ## [0.22.4] - 2026-12-04
 
 ### Changed

@@ -3114,11 +3114,28 @@ function paintHome(h) {
   } else notes.push(`מייל: ${h.mail.error}`);
   $('#home-today-note').textContent = notes.join(' · ');
 
-  $('#home-coins-card').hidden = !h.coinsEnabled;
+  paintWeather(h);
+
+  $('#home-coins-card').hidden = !h.coinsEnabled && !h.infoEnabled;
+  const rates = $('#home-rates');
+  rates.replaceChildren();
+  if (h.rates?.ok) {
+    for (const r of h.rates.value) {
+      const li = el$('li');
+      const name = el$('strong', '', r.name);
+      const price = el$('span', 'price', r.price);
+      price.dir = 'ltr';
+      const change = el$('span', `change ${r.change > 0 ? 'up' : r.change < 0 ? 'down' : ''}`, r.changeText);
+      change.dir = 'ltr';
+      li.append(name, price, change);
+      rates.append(li);
+    }
+  }
   const coins = $('#home-coins');
   coins.replaceChildren();
   $('#home-coins-note').textContent = '';
-  if (h.coins.ok) {
+  if (!h.coinsEnabled) { /* only the rates */ }
+  else if (h.coins.ok) {
     if (!h.coins.value.length) $('#home-coins-note').textContent = 'אין מטבעות ברשימה. מוסיפים בלשונית רוטינות.';
     for (const c of h.coins.value) {
       const li = el$('li');
@@ -3130,6 +3147,59 @@ function paintHome(h) {
       coins.append(li);
     }
   } else $('#home-coins-note').textContent = h.coins.error;
+}
+
+const weekdayName = (ymd) => new Date(`${ymd}T12:00:00`).toLocaleDateString('he-IL', { weekday: 'long' });
+
+/** The weather card on Home: now, the next hours, and the next days. */
+function paintWeather(h) {
+  const card = $('#home-weather-card');
+  card.hidden = !h.infoEnabled || !h.weather;
+  if (card.hidden) return;
+  const note = $('#home-weather-note');
+  note.textContent = '';
+  if (!h.weather.ok || !h.weather.value) {
+    $('#weather-icon').textContent = '🌡️';
+    $('#weather-temp').textContent = '';
+    $('#weather-desc').textContent = 'מזג אוויר';
+    $('#weather-range').replaceChildren();
+    $('#weather-hours').replaceChildren();
+    $('#weather-days').replaceChildren();
+    note.textContent = h.weather.ok ? '' : h.weather.error;
+    return;
+  }
+  const w = h.weather.value;
+  $('#weather-icon').textContent = w.now.icon;
+  $('#weather-temp').textContent = `${w.now.temp}°`;
+  $('#weather-desc').textContent = `${w.place} · ${w.now.text} · מרגיש ${w.now.feels}°`;
+  const range = $('#weather-range');
+  const hi = el$('span', '', `${w.today.min}°–${w.today.max}°`);
+  hi.dir = 'ltr';
+  range.replaceChildren(hi);
+  if (w.today.rain >= 20) range.append(el$('small', '', `גשם ${w.today.rain}%`));
+  const hours = $('#weather-hours');
+  hours.replaceChildren(
+    ...w.hours.map((x) => {
+      const li = el$('li');
+      li.title = x.text;
+      const t = el$('span', 't', `${x.temp}°`);
+      t.dir = 'ltr';
+      li.append(el$('span', '', x.time), el$('span', '', x.icon), t);
+      if (x.rain >= 20) li.append(el$('span', 'r', `${x.rain}%`));
+      return li;
+    }),
+  );
+  const days = $('#weather-days');
+  days.replaceChildren(
+    ...w.next.map((d) => {
+      const li = el$('li');
+      li.title = d.text;
+      const r = el$('span', 'range', `${d.min}°–${d.max}°`);
+      r.dir = 'ltr';
+      li.append(el$('span', '', `${d.icon} ${weekdayName(d.date)}`), el$('span', 'r', d.rain >= 20 ? `${d.rain}%` : ''), r);
+      return li;
+    }),
+  );
 }
 
 // ---- Tasks
@@ -3282,7 +3352,7 @@ const ROUTINES = [
   { key: 'agentWaiting', title: 'עדכונים מסוכני קוד', text: 'כש־Claude Code או Codex במק מסיים משימה או צריך אישור ממך, מגיעה התראה לטלפון עם מה שהוא כתב. בלשונית משימות אפשר לענות לו.' },
   { key: 'autoResume', title: 'המשך אוטומטי אחרי מגבלת שימוש', text: 'בקשה ששלחת לסוכן מבריין ונעצרה כי נגמר ה־usage ממשיכה לבד כשהמגבלה מתאפסת.' },
   { key: 'importantMail', title: 'מייל חשוב', text: 'התראה על מייל חדש ש־Gmail מסמן כחשוב. מה שמגיע בשעות השקטות מגיע יחד בבוקר.' },
-  { key: 'morning', title: 'סיכום בוקר', text: 'התראה עם היומן, התזכורות, המיילים והמטבעות. נכתב במק בלי מודל.' },
+  { key: 'morning', title: 'סיכום בוקר', text: 'התראה עם מזג האוויר, היומן, התזכורות, המיילים, המטבעות ושער הדולר והיורו. נכתב במק בלי מודל.' },
   { key: 'coinAlert', title: 'התראת מטבעות', text: 'כשמטבע מהרשימה זז ביום יותר מהסף. פעם ביום לכל כיוון.' },
 ];
 
@@ -3386,6 +3456,14 @@ async function renderRoutines() {
       t.value = r.morning.time;
       t.onchange = () => t.value && saveRoutine({ morning: { time: t.value } });
       option('שעה', t);
+      const city = document.createElement('input');
+      city.type = 'text';
+      city.value = r.morning.city;
+      city.maxLength = 60;
+      city.placeholder = 'ירושלים';
+      city.className = 'city-input';
+      city.onchange = () => city.value.trim() && saveRoutine({ morning: { city: city.value.trim() } });
+      option('עיר למזג האוויר', city);
     } else if (def.key === 'coinAlert') {
       option('סף', choice([3, 5, 10, 15, 20], r.coinAlert.threshold, (v) => `${v}%`, (v) => saveRoutine({ coinAlert: { threshold: v } })));
     } else if (def.key === 'importantMail') {

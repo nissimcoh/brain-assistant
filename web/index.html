@@ -46,6 +46,16 @@
           <span class="pending-text"><strong>מחכה לאישור שלך</strong><small id="home-pending-what"></small></span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
         </button>
+        <section class="card weather-card" id="home-weather-card" hidden>
+          <div class="weather-now">
+            <span id="weather-icon" class="weather-icon" aria-hidden="true"></span>
+            <div class="weather-main"><div id="weather-temp" class="weather-temp" dir="ltr"></div><div id="weather-desc" class="weather-desc"></div></div>
+            <div id="weather-range" class="weather-range"></div>
+          </div>
+          <ul id="weather-hours" class="weather-hours"></ul>
+          <ul id="weather-days" class="weather-days"></ul>
+          <p id="home-weather-note" class="hint"></p>
+        </section>
         <section class="card">
           <h2 class="card-title">היום</h2>
           <ul id="home-events" class="today-list"></ul>
@@ -54,8 +64,9 @@
           <p id="home-today-note" class="hint"></p>
         </section>
         <section class="card" id="home-coins-card">
-          <h2 class="card-title">מטבעות · 24 שעות</h2>
+          <h2 class="card-title">מחירים ושערים</h2>
           <ul id="home-coins" class="coin-list"></ul>
+          <ul id="home-rates" class="coin-list rates"></ul>
           <p id="home-coins-note" class="hint"></p>
         </section>
         <button id="home-ask" class="ask-bar card" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span>שאל את בריין…</span></button>

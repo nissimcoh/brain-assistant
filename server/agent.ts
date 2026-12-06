@@ -49,6 +49,7 @@ export const INTENTS: Record<PersonalGroup, RegExp> = {
     /הודע|וו?א?טס\s?א?פ|וו?א?צ\s?א?פ|whats\s?app|\bsms\b|סמס|i\s*-?m[ae]ss?age|איי?מסג|מסרון|\btext (?:him|her|them)\b|(?:^|[\s,.])(?:ת?שלחי?|ת?כתוב|תכתבי|כתבי|תודיע|תגידי?|תעדכן)\s+ל(?!(?:י|נו)(?:[\s.,!?]|$))[א-תa-z]/i,
   agents: /קלוד|claude|קודקס|codex|סוכן הקוד|סוכני הקוד|הסוכן/i,
   camera: /מצלמ|תצלם|צלם לי|לצלם|תמונה מה?מק|camera|webcam|מה קורה בבית|מה רואים בבית/i,
+  info: /מזג|אוויר|גשם|גשום|טמפרטור|מעלות|תחזית|שלג|סער[הת]|חם (?:היום|מחר|בחוץ)|קר (?:היום|מחר|בחוץ)|מטרי|weather|forecast|\brain\b|דולר|יורו|שטרלינג|ליש["״]ט|שער|מטבע|קריפטו|crypto|ביטקוי|bitcoin|\bbtc\b|\beth\b|אתריום|את'ריום|מחיר|כמה עולה|כמה שווה|\busd\b|\beur\b/i,
 };
 /**
  * Offered from the start of every conversation when connected, so the first mail / calendar / contact /
@@ -418,6 +419,7 @@ export function createAgent(deps: AgentDeps) {
       if (g === 'mail') return google;
       if (g === 'agents') return !!toolContext.agents && Object.values(toolContext.agents.available()).some(Boolean);
       if (g === 'camera') return !!toolContext.camera && (await toolContext.camera.available().catch(() => false));
+      if (g === 'info') return !!toolContext.info || !!toolContext.coins;
       const hasApple = await toolContext.apple?.has(g).catch(() => false);
       return hasApple || ((g === 'contacts' || g === 'calendar') && (await google));
     }));
@@ -677,6 +679,9 @@ export function createAgent(deps: AgentDeps) {
       return new OllamaError('local model stalled', 'המודל המקומי נתקע ולא סיים לענות, אז עצרתי אותו.' + (cloudHint() || ' נסה שוב, או נסח בקצרה.'));
     };
 
+    // A small local model sometimes stops without a word right after a tool result (often a failed one).
+    // It gets one more try, from the same (cached) start, before the user sees an error.
+    let emptyRetried = false;
     for (let step = 0; step < MAX_STEPS; step++) {
       emit('progress', {
         label: cloud
@@ -763,7 +768,14 @@ export function createAgent(deps: AgentDeps) {
       }
 
       if (!calls.length) {
-        if (!reply.trim()) throw new OllamaError('empty reply', 'המודל החזיר תשובה ריקה.' + cloudHint());
+        if (!reply.trim()) {
+          if (!cloud && !emptyRetried) {
+            emptyRetried = true;
+            db.audit('reply.empty_retry', { conversationId, model });
+            continue;
+          }
+          throw new OllamaError('empty reply', 'המודל החזיר תשובה ריקה.' + cloudHint());
+        }
         if (DONE_CLAIM.test(reply) && !toolRanThisTurn(conversationId)) {
           // Saved with the reply, so the model too sees next time that nothing happened.
           show(`\n\n${NOT_DONE_NOTE}`);

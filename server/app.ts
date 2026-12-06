@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
 import { type Apple, createApple } from './apple.ts';
 import { createWeb, type Web } from './web.ts';
+import { createInfo, currencyName, formatIls, type Info, InfoError, MAIN_CURRENCIES, ratesLine, weatherLine, weatherWords } from './info.ts';
 import { randomUUID } from 'node:crypto';
 import { type Coin, CoinError, createCoins, type Coins, DEFAULT_COINS, formatChange, formatUsd, MAX_COINS, type Price } from './coins.ts';
 import { type BriefData, coinAlerts, israelClock, mailAlert, morningBrief, morningDue, quietNow, routineSettings, type RoutineSettings, type RoutineState, waitingAgents } from './routines.ts';
@@ -27,7 +28,7 @@ import { type BriefData, coinAlerts, israelClock, mailAlert, morningBrief, morni
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 import { createToolRegistry, defaultExec, type Exec, snippet, sensitiveReason, MAX_MEMORIES, type ToolContext, ToolInputError, type ToolRegistry } from './tools.ts';
 
-export const VERSION = '0.22.4';
+export const VERSION = '0.23.0';
 
 const MAX_MEMORY_CHARS = 500;
 
@@ -183,6 +184,8 @@ export function createApp(
     liveSeconds?: number;
     /** Crypto prices (null: none; tests pass their own). */
     coins?: Coins | null;
+    /** The weather and exchange rates (null: none; tests pass their own). */
+    info?: Info | null;
     /** Runs guard mode on the Mac's camera (tests pass their own; default: Brain Helper). */
     guardRun?: (dir: string, opts: { mode: GuardMode; maxSeconds: number }) => Promise<unknown>;
     /** The home folder whose ~/.claude and ~/.codex get Brain's hooks (tests pass a temporary one). */
@@ -498,6 +501,12 @@ export function createApp(
   const coinList = () => db.getSetting<Coin[]>('coins.list', DEFAULT_COINS);
   const routines = (): RoutineSettings => routineSettings(db.getSetting('routines', {}));
   const routineState = () => db.getSetting<RoutineState>('routines.state', {});
+  // The weather and the Bank of Israel's rates (info.ts): public, no key. Never the real ones inside tests.
+  const info: Info | undefined =
+    options.info === null ? undefined : (options.info ?? (process.env.NODE_TEST_CONTEXT ? undefined : createInfo()));
+  toolContext.info = info;
+  toolContext.coins = coins ? { prices: coins.prices, resolve: coins.resolve, list: coinList } : undefined;
+  toolContext.homeCity = () => routines().morning.city;
   const saveRoutineState = (patch: Partial<RoutineState>) => db.setSetting('routines.state', { ...routineState(), ...patch });
   const markRun = (k: keyof NonNullable<RoutineState['last']>) => saveRoutineState({ last: { ...(routineState().last ?? {}), [k]: Date.now() } });
 
@@ -569,7 +578,7 @@ export function createApp(
       return { ok: true, value };
     } catch (err) {
       const e = err as { userMessage?: string; message?: string };
-      const error = e.userMessage ?? (e.message === 'timeout' ? 'לא ענה בזמן' : err instanceof CoinError ? e.message : 'לא זמין כרגע');
+      const error = e.userMessage ?? (e.message === 'timeout' ? 'לא ענה בזמן' : err instanceof CoinError || err instanceof InfoError ? e.message : 'לא זמין כרגע');
       return { ok: false, error: error ?? 'לא זמין כרגע' };
     }
   }
@@ -613,17 +622,42 @@ export function createApp(
 
   const priceView = (p: Price) => ({ symbol: p.symbol, usd: p.usd, price: formatUsd(p.usd), change: Math.round(p.change24h * 10) / 10, changeText: formatChange(p.change24h) });
 
+  /** The weather for Home: now, and today with the next days. */
+  async function weatherView() {
+    if (!info) return null;
+    const w = await info.weather(routines().morning.city);
+    const day = (d: (typeof w.days)[number]) => ({ date: d.date, max: d.max, min: d.min, rain: d.rainChance, ...weatherWords(d.code) });
+    return {
+      place: w.place,
+      now: { temp: w.now.temp, feels: w.now.feels, humidity: w.now.humidity, wind: w.now.wind, ...weatherWords(w.now.code) },
+      today: day(w.days[0]),
+      sunset: w.days[0].sunset,
+      next: w.days.slice(1, 4).map(day),
+      hours: w.hours.map((h) => ({ time: h.time, temp: h.temp, rain: h.rainChance, ...weatherWords(h.code) })),
+    };
+  }
+
+  async function ratesView() {
+    if (!info) return [];
+    const rates = await info.rates();
+    return MAIN_CURRENCIES.map((c) => rates.find((r) => r.code === c))
+      .filter((r) => !!r)
+      .map((r) => ({ code: r!.code, name: currencyName(r!.code), price: formatIls(r!.ils), change: Math.round(r!.change * 10) / 10, changeText: formatChange(r!.change) }));
+  }
+
   async function homeView() {
     const now = new Date();
     const { ymd, hm } = israelClock(now);
     const h = Number(hm.slice(0, 2));
     const greeting = h >= 5 && h < 12 ? 'בוקר טוב' : h >= 12 && h < 17 ? 'צהריים טובים' : h >= 17 && h < 21 ? 'ערב טוב' : 'לילה טוב';
     const pending = db.allPendingActions(5);
-    const [events, reminders, mail, prices] = await Promise.all([
+    const [events, reminders, mail, prices, weather, rates] = await Promise.all([
       part(() => cached('events', 60_000, todayEvents)),
       part(() => cached('reminders', 60_000, todayReminders)),
       part(() => cached('mail', 120_000, mailCounts)),
       part(async () => (coins ? (await coins.prices(coinList())).map(priceView) : [])),
+      part(weatherView),
+      part(ratesView),
     ]);
     const first = pending[0];
     return {
@@ -638,6 +672,9 @@ export function createApp(
       mail,
       coins: prices,
       coinsEnabled: Boolean(coins),
+      weather,
+      rates,
+      infoEnabled: Boolean(info),
     };
   }
 
@@ -719,17 +756,21 @@ export function createApp(
     if (morningDue(s, state)) {
       saveRoutineState({ morning: israelClock().ymd });
       memo.clear();
-      const [events, reminders, mail, prices] = await Promise.all([
+      const [events, reminders, mail, prices, weather, rates] = await Promise.all([
         part(() => cached('events', 60_000, todayEvents)),
         part(() => cached('reminders', 60_000, todayReminders)),
         part(() => cached('mail', 120_000, mailCounts)),
         part(async () => (coins ? coins.prices(coinList()) : [])),
+        part(async () => (info ? weatherLine(await info.weather(s.morning.city)) : '')),
+        part(async () => (info ? ratesLine(await info.rates()) : '')),
       ]);
       const data: BriefData = {
         events: events.ok ? events.value : [],
         reminders: reminders.ok ? reminders.value.map((r) => r.title) : [],
         mail: mail.ok ? mail.value : [],
         coins: prices.ok ? prices.value : [],
+        weather: weather.ok ? weather.value : '',
+        rates: rates.ok ? rates.value : '',
       };
       const brief = morningBrief(data);
       db.audit('routine.morning', { events: data.events.length, reminders: data.reminders.length });
