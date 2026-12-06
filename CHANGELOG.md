@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/). To update, see [Updating and uninstalling](README.md#updating-and-uninstalling).
 Versions marked **Requires `npm run apple:setup`** change Brain Helper: run the command after updating and approve the permissions again.
 
+## [0.23.1] - 2026-12-06
+
+### Fixed
+- Number ranges in answers showed backwards inside Hebrew text ("°10–18°" instead of "10°–18°"). Ranges of temperatures,
+  times, percents and prices, and phone numbers, now stay left-to-right.
+- The phone kept showing the previous version of the app after 0.23.0 (the weather card and the rates were missing):
+  the app's offline copy is now renewed with every change, and a test makes sure it stays that way.
+
 ## [0.23.0] - 2026-12-06
 
 ### Added

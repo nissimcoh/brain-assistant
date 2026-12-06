@@ -1,5 +1,6 @@
 // Brain web app — runs on the iPhone (installed to the home screen) and on the Mac (Safari → Add to Dock).
 import { createDrafts } from './drafts.js';
+import { isolateNumbers } from './text.js';
 
 // Renamed from Felipe (0.15): what this device kept under the old name moves over once
 // (pairing, drafts, the open conversation), and the old file cache goes.
@@ -116,9 +117,11 @@ function inline(text) {
     .map((part, i) =>
       i % 2 === 1
         ? `<code>${escapeHtml(part.slice(1, -1))}</code>`
-        : escapeHtml(part)
-            .replace(LTR_RUN, (run) => (isPathLike(run) ? `<bdi class="ltr" dir="ltr">${run}</bdi>` : run))
-            .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>'),
+        : isolateNumbers(
+            escapeHtml(part)
+              .replace(LTR_RUN, (run) => (isPathLike(run) ? `<bdi class="ltr" dir="ltr">${run}</bdi>` : run))
+              .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>'),
+          ),
     )
     .join('');
 }

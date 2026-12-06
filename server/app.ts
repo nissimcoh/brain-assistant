@@ -28,7 +28,7 @@ import { type BriefData, coinAlerts, israelClock, mailAlert, morningBrief, morni
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 import { createToolRegistry, defaultExec, type Exec, snippet, sensitiveReason, MAX_MEMORIES, type ToolContext, ToolInputError, type ToolRegistry } from './tools.ts';
 
-export const VERSION = '0.23.0';
+export const VERSION = '0.23.1';
 
 const MAX_MEMORY_CHARS = 500;
 
