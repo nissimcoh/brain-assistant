@@ -2,7 +2,7 @@
 
 **A private, Hebrew-speaking personal assistant that runs on your Mac and that you talk to from your iPhone.**
 
-[📖 Setup guide](docs/GUIDE.md) · [🔒 Privacy policy](PRIVACY.md) · [📝 Changelog](CHANGELOG.md) · [עברית](README.he.md)
+[▶ Video demo](https://www.youtube.com/shorts/A-kpDUjJwlY) · [📖 Setup guide](docs/GUIDE.md) · [🔒 Privacy policy](PRIVACY.md) · [📝 Changelog](CHANGELOG.md) · [עברית](README.he.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Runs on: macOS with Apple Silicon](https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Apple%20Silicon-lightgrey)
