@@ -12,7 +12,7 @@
 <p align="center">
   <img src="docs/demo.gif" width="300" alt="A 40-second demo: Home, a question about the weather, a WhatsApp message sent after approval, Claude Code, Routines and My Mac">
   <br>
-  <sub>The real app, with made-up people and data. <a href="docs/demo.mp4">Sharper video (MP4)</a></sub>
+  <sub>The real app, with made-up people and data. <a href="https://www.youtube.com/shorts/A-kpDUjJwlY">Watch the demo on YouTube</a></sub>
 </p>
 
 Brain lives on your Mac. It reads your mail, calendar, reminders, notes, contacts and files, searches the web,
