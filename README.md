@@ -10,12 +10,10 @@
 ![Local model: Ollama](https://img.shields.io/badge/local%20model-Ollama-black)
 
 <p align="center">
-  <img src="docs/screenshots/home.jpg" width="200" alt="Home: the weather, today's events and reminders, unread mail and something waiting for approval">
-  <img src="docs/screenshots/mail.jpg" width="200" alt="New mail, listed and summarized">
-  <img src="docs/screenshots/approve.jpg" width="200" alt="A WhatsApp message waiting for approval">
-  <img src="docs/screenshots/tasks.jpg" width="200" alt="Tasks: what waits for you, and Claude Code and Codex on the Mac">
+  <img src="docs/demo.gif" width="300" alt="A 40-second demo: Home, a question about the weather, a WhatsApp message sent after approval, Claude Code, Routines and My Mac">
+  <br>
+  <sub>The real app, with made-up people and data. <a href="docs/demo.mp4">Sharper video (MP4)</a></sub>
 </p>
-<p align="center"><sub>The real app, with made-up people and data.</sub></p>
 
 Brain lives on your Mac. It reads your mail, calendar, reminders, notes, contacts and files, searches the web,
 tells you the weather, prices and exchange rates, and keeps an eye on your coding agents (Claude Code and Codex).
@@ -97,8 +95,10 @@ and happens only after you tap **Approve**.
 
 ## Screenshots
 
-| <img src="docs/screenshots/home-dark.jpg" width="180" alt="Home in dark mode"> | <img src="docs/screenshots/weather.jpg" width="180" alt="The weather for tomorrow"> | <img src="docs/screenshots/calendar.jpg" width="180" alt="Tomorrow's events from iCloud and Google"> | <img src="docs/screenshots/agents.jpg" width="180" alt="What Claude Code did"> |
+| <img src="docs/screenshots/home.jpg" width="180" alt="Home: the weather, today's events and reminders, unread mail and something waiting for approval"> | <img src="docs/screenshots/mail.jpg" width="180" alt="New mail, listed and summarized"> | <img src="docs/screenshots/approve.jpg" width="180" alt="A WhatsApp message waiting for approval"> | <img src="docs/screenshots/tasks.jpg" width="180" alt="Tasks: what waits for you, and Claude Code and Codex on the Mac"> |
 | :---: | :---: | :---: | :---: |
+| Home | New mail, summarized | A WhatsApp message to approve | Tasks and coding agents |
+| <img src="docs/screenshots/home-dark.jpg" width="180" alt="Home in dark mode"> | <img src="docs/screenshots/weather.jpg" width="180" alt="The weather for tomorrow"> | <img src="docs/screenshots/calendar.jpg" width="180" alt="Tomorrow's events from iCloud and Google"> | <img src="docs/screenshots/agents.jpg" width="180" alt="What Claude Code did"> |
 | Home, dark mode | The weather | Tomorrow's calendar | A coding agent's summary |
 | <img src="docs/screenshots/routines.jpg" width="180" alt="Routines"> | <img src="docs/screenshots/mac.jpg" width="180" alt="My Mac"> | <img src="docs/screenshots/choice.jpg" width="180" alt="Offering the cloud for a complex task"> | <img src="docs/screenshots/settings-cloud.jpg" width="180" alt="What the cloud may see"> |
 | Routines | My Mac | Offering the cloud | What the cloud may see |

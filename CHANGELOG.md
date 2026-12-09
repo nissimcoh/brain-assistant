@@ -28,7 +28,7 @@ Versions marked **Requires `npm run apple:setup`** change Brain Helper: run the 
 ### Changed
 - The README (English and Hebrew), the setup guide and the privacy policy were rewritten for the tabbed app: Home, Tasks,
   Routines, WhatsApp sending (with the Accessibility step and its troubleshooting), the weather and prices, and new
-  screenshots of the current app with made-up data. The old screenshots and demo video were removed.
+  screenshots and a new 40-second demo video (`docs/demo.mp4`, `docs/demo.gif`) of the current app with made-up data.
 
 ### Fixed
 - The local model sometimes stopped without a word right after a tool result (often one that failed) and the user saw

@@ -10,12 +10,10 @@
 ![Local model: Ollama](https://img.shields.io/badge/local%20model-Ollama-black)
 
 <p align="center">
-  <img src="docs/screenshots/home.jpg" width="200" alt="מסך הבית: מזג האוויר, האירועים והתזכורות של היום, מיילים שלא נקראו ופעולה שמחכה לאישור">
-  <img src="docs/screenshots/mail.jpg" width="200" alt="מיילים חדשים, ברשימה ובסיכום">
-  <img src="docs/screenshots/approve.jpg" width="200" alt="הודעת WhatsApp שמחכה לאישור">
-  <img src="docs/screenshots/tasks.jpg" width="200" alt="משימות: מה מחכה לך, ו־Claude Code ו־Codex במק">
+  <img src="docs/demo.gif" width="300" alt="דמו של 40 שניות: מסך הבית, שאלה על מזג האוויר, הודעת WhatsApp שנשלחת אחרי אישור, Claude Code, רוטינות והמק שלי">
+  <br>
+  <sub>האפליקציה האמיתית, עם אנשים ונתונים מומצאים. <a href="docs/demo.mp4">וידאו חד יותר (MP4)</a></sub>
 </p>
-<p align="center"><sub>האפליקציה האמיתית, עם אנשים ונתונים מומצאים.</sub></p>
 
 בריין יושב על המק. הוא קורא את המייל, היומן, התזכורות, הפתקים, אנשי הקשר והקבצים שלך, מחפש באינטרנט,
 אומר מה מזג האוויר, המחירים והשערים, ועוקב אחרי סוכני הקוד שלך (Claude Code ו־Codex).
@@ -96,8 +94,10 @@
 
 ## צילומי מסך
 
-| <img src="docs/screenshots/home-dark.jpg" width="180" alt="מסך הבית במצב כהה"> | <img src="docs/screenshots/weather.jpg" width="180" alt="מזג האוויר מחר"> | <img src="docs/screenshots/calendar.jpg" width="180" alt="היומן של מחר מ־iCloud ומ־Google"> | <img src="docs/screenshots/agents.jpg" width="180" alt="מה Claude Code עשה"> |
+| <img src="docs/screenshots/home.jpg" width="180" alt="מסך הבית: מזג האוויר, האירועים והתזכורות של היום, מיילים שלא נקראו ופעולה שמחכה לאישור"> | <img src="docs/screenshots/mail.jpg" width="180" alt="מיילים חדשים, ברשימה ובסיכום"> | <img src="docs/screenshots/approve.jpg" width="180" alt="הודעת WhatsApp שמחכה לאישור"> | <img src="docs/screenshots/tasks.jpg" width="180" alt="משימות: מה מחכה לך, ו־Claude Code ו־Codex במק"> |
 | :---: | :---: | :---: | :---: |
+| בית | מיילים חדשים בסיכום | הודעת WhatsApp לאישור | משימות וסוכני קוד |
+| <img src="docs/screenshots/home-dark.jpg" width="180" alt="מסך הבית במצב כהה"> | <img src="docs/screenshots/weather.jpg" width="180" alt="מזג האוויר מחר"> | <img src="docs/screenshots/calendar.jpg" width="180" alt="היומן של מחר מ־iCloud ומ־Google"> | <img src="docs/screenshots/agents.jpg" width="180" alt="מה Claude Code עשה"> |
 | בית, מצב כהה | מזג האוויר | היומן של מחר | סיכום של סוכן קוד |
 | <img src="docs/screenshots/routines.jpg" width="180" alt="רוטינות"> | <img src="docs/screenshots/mac.jpg" width="180" alt="המק שלי"> | <img src="docs/screenshots/choice.jpg" width="180" alt="הצעה לעבור לענן במשימה מורכבת"> | <img src="docs/screenshots/settings-cloud.jpg" width="180" alt="מה מותר לשלוח לענן"> |
 | רוטינות | המק שלי | הצעה לעבור לענן | מה מותר לשלוח לענן |
